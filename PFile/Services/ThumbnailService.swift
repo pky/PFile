@@ -983,10 +983,11 @@ private final class VLCThumbnailFetcher: NSObject {
         timeoutTask?.cancel()
         timeoutTask = nil
         thumbnailer?.delegate = nil
+        // 後続の候補取得で同じメディアを使うため、参照の保持だけを依頼する。
+        let objects: [AnyObject?] = [thumbnailer, media]
         VLCResourceRetirement.shared.retire(
-            player: nil,
-            media: media.map { [$0] } ?? [],
-            thumbnailer: thumbnailer,
+            objects: objects.compactMap { $0 },
+            isQuiescent: { true },
             reason: "thumbnail_finished"
         )
         thumbnailer = nil
