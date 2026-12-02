@@ -1,4 +1,5 @@
 @testable import PFile
+import MobileVLCKit
 import XCTest
 
 @MainActor
@@ -348,6 +349,28 @@ final class VideoPlayerViewModelTests: XCTestCase {
         if let initialMedia {
             XCTAssertTrue(keeper.isRetaining(initialMedia))
         }
+    }
+
+    func test_tearDown_retiresPlayerAndAttachedMediaInSameEntry() {
+        let keeper = VLCResourceRetirement(now: { 0 }, schedulesPolling: false)
+        let viewModel = VideoPlayerViewModel(
+            connection: connection,
+            item: item,
+            playbackHistoryService: playbackHistoryService,
+            smbClientManager: SMBClientManager(),
+            startPositionSeconds: 0,
+            resourceRetirement: keeper
+        )
+        let mediaURL = FileManager.default.temporaryDirectory.appendingPathComponent("teardown-test.mp4")
+        let media = VLCMedia(url: mediaURL)
+        viewModel.player.media = media
+        XCTAssertTrue(viewModel.player.media === media)
+
+        viewModel.tearDownPlayback(trigger: "test")
+
+        XCTAssertTrue(keeper.isRetaining(viewModel.player))
+        XCTAssertTrue(keeper.isRetaining(media))
+        XCTAssertEqual(keeper.retainedEntryCount, 1)
     }
 
     // MARK: - ドラッグ開始時の再生意図
