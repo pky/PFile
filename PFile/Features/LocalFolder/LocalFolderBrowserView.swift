@@ -1049,16 +1049,25 @@ final class LocalVideoPlayerController: NSObject {
     var errorMessage: String?
 
     let player = VLCMediaPlayer()
+    private let resourceRetirement: VLCResourceRetirement
 
-    override init() {
+    init(resourceRetirement: VLCResourceRetirement? = nil) {
+        self.resourceRetirement = resourceRetirement ?? .shared
         super.init()
         player.delegate = self
     }
 
+    deinit {
+        player.delegate = nil
+        player.stop()
+        let previousMedia = player.media
+        player.media = nil
+        retireVLCResources(player: player, media: previousMedia.map { [$0] } ?? [], reason: "local_player_teardown")
+    }
+
     func load(url: URL) {
         errorMessage = nil
-        let media = VLCMedia(url: url)
-        player.media = media
+        replaceMedia(with: VLCMedia(url: url))
         player.play()
     }
 
@@ -1088,11 +1097,33 @@ final class LocalVideoPlayerController: NSObject {
 
     func stop() {
         player.stop()
-        player.media = nil
+        replaceMedia(with: nil)
         currentPositionSeconds = 0
         durationSeconds = 0
         resolutionText = nil
         isPlaying = false
+    }
+
+    private func replaceMedia(with media: VLCMedia?) {
+        let previousMedia = player.media
+        player.media = media
+        if let previousMedia {
+            retireVLCResources(player: nil, media: [previousMedia], reason: "local_media_replaced")
+        }
+    }
+
+    private nonisolated func retireVLCResources(player: VLCMediaPlayer?, media: [VLCMedia], reason: String) {
+        let retirement = resourceRetirement
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                retirement.retire(player: player, media: media, reason: reason)
+            }
+        } else {
+            // deinit がメインスレッド外で動いた場合も、保持先が受け取るまで参照を残す。
+            DispatchQueue.main.async {
+                retirement.retire(player: player, media: media, reason: reason)
+            }
+        }
     }
 }
 
