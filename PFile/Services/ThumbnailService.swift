@@ -936,6 +936,7 @@ private final class VLCThumbnailFetcher: NSObject {
 
     private var continuation: CheckedContinuation<UIImage?, Never>?
     private var thumbnailer: VLCMediaThumbnailer?
+    private var media: VLCMedia?
     private var timeoutTask: Task<Void, Never>?
     private var done = false
     private var mediaID = "unknown"
@@ -943,6 +944,7 @@ private final class VLCThumbnailFetcher: NSObject {
     private var startedAt: CFAbsoluteTime = 0
 
     func fetch(media: VLCMedia, position: Float, mediaID: String) async -> UIImage? {
+        self.media = media
         self.mediaID = mediaID
         self.position = position
         startedAt = CFAbsoluteTimeGetCurrent()
@@ -981,7 +983,14 @@ private final class VLCThumbnailFetcher: NSObject {
         timeoutTask?.cancel()
         timeoutTask = nil
         thumbnailer?.delegate = nil
+        VLCResourceRetirement.shared.retire(
+            player: nil,
+            media: media.map { [$0] } ?? [],
+            thumbnailer: thumbnailer,
+            reason: "thumbnail_finished"
+        )
         thumbnailer = nil
+        media = nil
         let c = continuation
         continuation = nil
         c?.resume(returning: image)
