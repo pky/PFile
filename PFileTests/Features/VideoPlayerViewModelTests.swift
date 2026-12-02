@@ -329,6 +329,27 @@ final class VideoPlayerViewModelTests: XCTestCase {
         XCTAssertFalse(vm.isVLCDeferredPausePending)
     }
 
+    func test_tearDown_retiresPlayerAndInitiallyAttachedMedia() {
+        let keeper = VLCResourceRetirement(now: { 0 }, schedulesPolling: false)
+        let viewModel = VideoPlayerViewModel(
+            connection: connection,
+            item: item,
+            playbackHistoryService: playbackHistoryService,
+            smbClientManager: SMBClientManager(),
+            startPositionSeconds: 0,
+            resourceRetirement: keeper
+        )
+        let initialMedia = viewModel.player.media
+
+        viewModel.tearDownPlayback(trigger: "test")
+
+        XCTAssertTrue(keeper.isRetaining(viewModel.player))
+        // テスト接続には SMB の認証情報を登録していないため、初期設定で media が nil の場合がある。
+        if let initialMedia {
+            XCTAssertTrue(keeper.isRetaining(initialMedia))
+        }
+    }
+
     // MARK: - ドラッグ開始時の再生意図
 
     func test_updateInteractiveSeek_usesPlaybackIntent_whenPlayerNotYetPlaying() {
