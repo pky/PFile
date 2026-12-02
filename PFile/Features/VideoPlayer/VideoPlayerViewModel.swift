@@ -173,6 +173,7 @@ final class VideoPlayerViewModel: NSObject {
 
     private let playbackHistoryService: PlaybackHistoryService
     private let smbClientManager: SMBClientManager
+    private let resourceRetirement: VLCResourceRetirement
     private var setupTask: Task<Void, Never>?
     private var isSetupCancelled = false
     private var isTearingDownPlayback = false
@@ -277,12 +278,14 @@ final class VideoPlayerViewModel: NSObject {
     private var scrubOverlayPreparationAttempted = false
 #endif
 
+    @MainActor
     init(
         connection: RemoteConnection,
         item: DirectoryItem,
         playbackHistoryService: PlaybackHistoryService,
         smbClientManager: SMBClientManager,
-        startPositionSeconds: Double = 0
+        startPositionSeconds: Double = 0,
+        resourceRetirement: VLCResourceRetirement? = nil
     ) {
         self.connection = connection
         self.item = item
@@ -293,6 +296,7 @@ final class VideoPlayerViewModel: NSObject {
         )
         self.playbackHistoryService = playbackHistoryService
         self.smbClientManager = smbClientManager
+        self.resourceRetirement = resourceRetirement ?? .shared
         super.init()
         player.delegate = self
         VideoPlayerDiagnostics.playerDidInit(playerID: playerID)
@@ -1074,8 +1078,7 @@ final class VideoPlayerViewModel: NSObject {
         logPlaybackFrameReport()
         player.stop()
         player.delegate = nil
-        player.media?.delegate = nil
-        player.media = nil
+        replaceVLCMedia(with: nil, retiringPlayer: true)
 #if !targetEnvironment(simulator)
         streamingServer?.stop()
         streamingServer = nil
@@ -1108,6 +1111,31 @@ final class VideoPlayerViewModel: NSObject {
         didLogStartupBufferingBeforeTimeline = false
         VideoPlayerDiagnostics.logMemory(event: "teardown_end_\(trigger)", playerID: playerID)
         MediaDiagnostics.playback("event=teardown_end mediaID=\(mediaID) playerID=\(playerID) trigger=\(trigger)")
+    }
+
+    private func replaceVLCMedia(with media: VLCMedia?, retiringPlayer: Bool = false) {
+        let previousMedia = player.media
+        previousMedia?.delegate = nil
+        player.media = media
+        if retiringPlayer {
+            retireVLCResources(player: player, media: previousMedia.map { [$0] } ?? [], reason: "player_teardown")
+        } else if let previousMedia {
+            retireVLCResources(player: nil, media: [previousMedia], reason: "media_replaced")
+        }
+    }
+
+    private func retireVLCResources(player: VLCMediaPlayer?, media: [VLCMedia], reason: String) {
+        let retirement = resourceRetirement
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                retirement.retire(player: player, media: media, reason: reason)
+            }
+        } else {
+            // deinit がメインスレッド外で動いても、保持先が受け取るまで参照を残す。
+            DispatchQueue.main.async {
+                retirement.retire(player: player, media: media, reason: reason)
+            }
+        }
     }
 
     private func captureThumbnailForHistory() async -> Data? {
@@ -1509,8 +1537,7 @@ final class VideoPlayerViewModel: NSObject {
         player.audio?.isMuted = Self.playerMuted(preference: isMuted, temporaryScrubPlayback: isInteractiveSeeking)
         logPlaybackFrameReport()
         player.stop()
-        player.media?.delegate = nil
-        player.media = nil
+        replaceVLCMedia(with: nil)
         errorMessage = nil
         isBuffering = true
         hasEverStartedPlaying = false
@@ -1698,7 +1725,7 @@ final class VideoPlayerViewModel: NSObject {
             media.addOption(":start-time=\(Int(startPositionSeconds))")
         }
         media.parse(options: .parseNetwork, timeout: 10000)
-        player.media = media
+        replaceVLCMedia(with: media)
         frameNetworkCachingMs = networkCaching
         proxyReadyAt = CFAbsoluteTimeGetCurrent()
         mediaAttachedAt = proxyReadyAt
@@ -1806,7 +1833,7 @@ final class VideoPlayerViewModel: NSObject {
             media.addOption(":start-time=\(Int(startPositionSeconds))")
         }
         media.parse(options: .parseNetwork, timeout: 10000)
-        player.media = media
+        replaceVLCMedia(with: media)
         frameNetworkCachingMs = networkCaching
         mediaAttachedAt = CFAbsoluteTimeGetCurrent()
         logStartupDiag(
@@ -1864,8 +1891,7 @@ final class VideoPlayerViewModel: NSObject {
         currentPositionSeconds = retryStartPosition
         durationSeconds = 0
         player.stop()
-        player.media?.delegate = nil
-        player.media = nil
+        replaceVLCMedia(with: nil)
         attachDirectSMBMedia(url: url, startPositionSeconds: retryStartPosition)
     }
 
@@ -1941,7 +1967,7 @@ final class VideoPlayerViewModel: NSObject {
             media.addOption(":start-time=\(Int(startPositionSeconds))")
         }
         media.parse(options: .parseNetwork, timeout: 10000)
-        player.media = media
+        replaceVLCMedia(with: media)
         frameNetworkCachingMs = nil
         mediaAttachedAt = CFAbsoluteTimeGetCurrent()
         logStartupDiag(
@@ -2012,7 +2038,7 @@ final class VideoPlayerViewModel: NSObject {
             media.addOptions(["start-time": Int(startPositionSeconds)])
         }
         media.parse(options: .parseNetwork, timeout: 10000)
-        player.media = media
+        replaceVLCMedia(with: media)
         frameNetworkCachingMs = nil
         mediaAttachedAt = CFAbsoluteTimeGetCurrent()
         logStartupDiag(event: "media_attached")
