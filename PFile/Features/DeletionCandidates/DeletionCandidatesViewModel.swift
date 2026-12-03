@@ -118,9 +118,11 @@ final class DeletionCandidatesViewModel {
 
     private func validateDeletion(at path: String, fileSize: Int64?, items: [DirectoryItem]) throws {
         let name = (path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping
-        let item = items.first { $0.path == path } ?? items.first {
+        let matchingItems = items.filter {
             $0.name.precomposedStringWithCanonicalMapping == name
         }
+        guard matchingItems.count <= 1 else { throw DeletionCheckError.ambiguousName }
+        let item = items.first { $0.path == path } ?? matchingItems.first
         guard let item else { throw DeletionCheckError.missingItem }
         guard !item.isDirectory else { throw DeletionCheckError.directory }
         if let fileSize, let currentSize = item.size, fileSize != currentSize {
@@ -130,6 +132,7 @@ final class DeletionCandidatesViewModel {
 
     private enum DeletionCheckError: LocalizedError {
         case locationMismatch
+        case ambiguousName
         case missingItem
         case directory
         case sizeMismatch
@@ -137,6 +140,7 @@ final class DeletionCandidatesViewModel {
         var errorDescription: String? {
             switch self {
             case .locationMismatch: "印を付けたときと接続先が変わっています。"
+            case .ambiguousName: "正規化すると同じ名前のファイルが複数あるため削除できません。"
             case .missingItem: "親ディレクトリの一覧に対象のファイルがありません。"
             case .directory: "対象がディレクトリに変わっています。"
             case .sizeMismatch: "候補に追加したときとファイルサイズが異なります。"
