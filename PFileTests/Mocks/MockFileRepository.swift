@@ -7,6 +7,7 @@ final class MockFileRepository: FileRepository {
     var directoryItemsByPath: [String: [DirectoryItem]] = [:]
     var shouldThrow = false
     var listedPaths: [String] = []
+    var failingListPaths: Set<String> = []
     var deletedPaths: [String] = []
     var failingDeletePaths: Set<String> = []
     var beforeDelete: (@MainActor () async -> Void)?
@@ -14,6 +15,7 @@ final class MockFileRepository: FileRepository {
     func listDirectory(at path: String) async throws -> [DirectoryItem] {
         if shouldThrow { throw TestError.mock }
         listedPaths.append(path)
+        if failingListPaths.contains(path) { throw TestError.mock }
         return directoryItemsByPath[path] ?? items
     }
 
