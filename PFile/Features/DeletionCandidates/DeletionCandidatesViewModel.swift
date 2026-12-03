@@ -69,7 +69,6 @@ final class DeletionCandidatesViewModel {
         let deletionTargets = candidates.map { (path: $0.path, fileSize: $0.fileSize, locationKey: $0.locationKey) }
         failedPaths = []
         errorMessage = nil
-        var directoryListings: [String: Result<[DirectoryItem], Error>] = [:]
         var deletionFailureCount = 0
         var deletionFailureReason: String?
         var candidateRemovalFailureCount = 0
@@ -82,19 +81,8 @@ final class DeletionCandidatesViewModel {
                 try Task.checkCancellation()
                 let parent = (path as NSString).deletingLastPathComponent
                 let parentPath = parent.isEmpty ? "/" : parent
-                let listing: Result<[DirectoryItem], Error>
-                if let cachedListing = directoryListings[parentPath] {
-                    listing = cachedListing
-                } else {
-                    do {
-                        listing = .success(try await fileRepository.listDirectory(at: parentPath))
-                    } catch {
-                        listing = .failure(error)
-                    }
-                    directoryListings[parentPath] = listing
-                }
-
-                try validateDeletion(at: path, fileSize: fileSize, items: listing.get())
+                let items = try await fileRepository.listDirectory(at: parentPath)
+                try validateDeletion(at: path, fileSize: fileSize, items: items)
                 try Task.checkCancellation()
                 try await fileRepository.delete(at: path)
             } catch {
