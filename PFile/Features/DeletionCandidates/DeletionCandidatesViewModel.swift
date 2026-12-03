@@ -63,15 +63,33 @@ final class DeletionCandidatesViewModel {
         isDeleting = true
         defer { isDeleting = false }
 
-        let paths = candidates.map(\.path)
+        let deletionTargets = candidates.map { (path: $0.path, fileSize: $0.fileSize) }
         failedPaths = []
         errorMessage = nil
+        var directoryListings: [String: Result<[DirectoryItem], Error>] = [:]
         var deletionFailureCount = 0
         var firstDeletionFailure: String?
         var candidateRemovalFailureCount = 0
 
-        for path in paths {
+        for (path, fileSize) in deletionTargets {
             do {
+                try Task.checkCancellation()
+                let parent = (path as NSString).deletingLastPathComponent
+                let parentPath = parent.isEmpty ? "/" : parent
+                let listing: Result<[DirectoryItem], Error>
+                if let cachedListing = directoryListings[parentPath] {
+                    listing = cachedListing
+                } else {
+                    do {
+                        listing = .success(try await fileRepository.listDirectory(at: parentPath))
+                    } catch {
+                        listing = .failure(error)
+                    }
+                    directoryListings[parentPath] = listing
+                }
+
+                try validateDeletion(at: path, fileSize: fileSize, items: listing.get())
+                try Task.checkCancellation()
                 try await fileRepository.delete(at: path)
             } catch {
                 failedPaths.insert(path)
@@ -102,6 +120,32 @@ final class DeletionCandidatesViewModel {
             messages.append(errorMessage)
         }
         errorMessage = messages.isEmpty ? nil : messages.joined(separator: "\n")
+    }
+
+    private func validateDeletion(at path: String, fileSize: Int64?, items: [DirectoryItem]) throws {
+        let name = (path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping
+        let item = items.first { $0.path == path } ?? items.first {
+            $0.name.precomposedStringWithCanonicalMapping == name
+        }
+        guard let item else { throw DeletionCheckError.missingItem }
+        guard !item.isDirectory else { throw DeletionCheckError.directory }
+        if let fileSize, let currentSize = item.size, fileSize != currentSize {
+            throw DeletionCheckError.sizeMismatch
+        }
+    }
+
+    private enum DeletionCheckError: LocalizedError {
+        case missingItem
+        case directory
+        case sizeMismatch
+
+        var errorDescription: String? {
+            switch self {
+            case .missingItem: "親ディレクトリの一覧に対象のファイルがありません。"
+            case .directory: "対象がディレクトリに変わっています。"
+            case .sizeMismatch: "候補に追加したときとファイルサイズが異なります。"
+            }
+        }
     }
 
     private func removeCandidate(at path: String) async throws {
