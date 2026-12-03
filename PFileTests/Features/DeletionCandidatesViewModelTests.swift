@@ -234,6 +234,104 @@ struct DeletionCandidatesViewModelTests {
         #expect(fixture.viewModel.errorMessage != nil)
     }
 
+    @Test("NFD の名前で印を付けた候補は、同じパスに NFC の名前の項目しかなければ削除しない")
+    func confirmDeletion_sameNormalizedPathWithDifferentRawName_keepsCandidate() async throws {
+        let fixture = await makeFixture(paths: [])
+        let path = "\(parentPath)/\(composedName)"
+        let markedItem = makeItem(at: path, name: decomposedName)
+        let listedItem = makeItem(at: path, name: composedName)
+        fixture.fileRepository.items = [listedItem]
+        let markViewModel = DeletionMarkViewModel(
+            connectionId: fixture.connectionId,
+            locationKey: Self.locationKey,
+            repository: fixture.candidateRepository
+        )
+        await markViewModel.toggle(markedItem)
+        try #require(markViewModel.isMarked)
+        await fixture.viewModel.load()
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.listedPaths == [parentPath])
+        #expect(fixture.fileRepository.deletedRawNames.isEmpty)
+        #expect(fixture.fileRepository.deletedAtPathCalls.isEmpty)
+        #expect(fixture.fileRepository.items.map(\.id) == [listedItem.id])
+        #expect(fixture.viewModel.candidates.map(\.path) == [path])
+        #expect(fixture.viewModel.failedPaths == [path])
+    }
+
+    @Test("名前が NFD でパスが NFC の項目は、親ディレクトリと NFD の名前を渡して1回だけ削除する")
+    func confirmDeletion_matchingDecomposedName_deletesUsingRawName() async throws {
+        let fixture = await makeFixture(paths: [])
+        let item = makeItem(at: "\(parentPath)/\(composedName)", name: decomposedName)
+        fixture.fileRepository.items = [item]
+        try await fixture.candidateRepository.add(connectionId: fixture.connectionId, locationKey: Self.locationKey, item: item)
+        await fixture.viewModel.load()
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.deletedDirectories == [parentPath])
+        #expect(fixture.fileRepository.deletedRawNames.map { Array($0.utf8) } == [Array(decomposedName.utf8)])
+        #expect(fixture.fileRepository.deletedAtPathCalls.isEmpty)
+        #expect(fixture.viewModel.candidates.isEmpty)
+        #expect(fixture.viewModel.failedPaths.isEmpty)
+    }
+
+    @Test("名前とサイズが同じでも、保存したファイル ID と一覧のファイル ID が違えば削除しない")
+    func confirmDeletion_fileIdMismatch_keepsCandidate() async throws {
+        let fixture = await makeFixture(paths: [])
+        let markedItem = makeItem(at: firstPath, fileId: 42)
+        fixture.fileRepository.items = [makeItem(at: firstPath, fileId: 43)]
+        try await fixture.candidateRepository.add(connectionId: fixture.connectionId, locationKey: Self.locationKey, item: markedItem)
+        await fixture.viewModel.load()
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.deletedRawNames.isEmpty)
+        #expect(fixture.fileRepository.deletedAtPathCalls.isEmpty)
+        #expect(fixture.viewModel.candidates.map(\.path) == [firstPath])
+        #expect(fixture.viewModel.failedPaths == [firstPath])
+    }
+
+    @Test("一覧の項目にだけファイル ID があるときは削除できる")
+    func confirmDeletion_onlyListedItemHasFileId_deletesCandidate() async {
+        let fixture = await makeFixture(paths: [firstPath])
+        fixture.fileRepository.directoryItemsByPath[parentPath] = [makeItem(at: firstPath, fileId: 42)]
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.deletedPaths == [firstPath])
+        #expect(fixture.fileRepository.deletedAtPathCalls.isEmpty)
+        #expect(fixture.viewModel.candidates.isEmpty)
+        #expect(fixture.viewModel.failedPaths.isEmpty)
+    }
+
+    @Test("保存した名前が空の候補は、一覧に同じパスの項目があっても削除しない")
+    func confirmDeletion_emptyCandidateName_keepsCandidate() async {
+        let connectionId = UUID()
+        let candidate = DeletionCandidate(
+            connectionId: connectionId,
+            locationKey: Self.locationKey,
+            path: firstPath,
+            name: "",
+            fileSize: fileSize
+        )
+        let fixture = await makeFixture(paths: [], additionalCandidates: [candidate], connectionId: connectionId)
+        fixture.fileRepository.items = [makeItem(at: firstPath)]
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.deletedRawNames.isEmpty)
+        #expect(fixture.fileRepository.deletedAtPathCalls.isEmpty)
+        #expect(fixture.viewModel.candidates.map(\.path) == [firstPath])
+        #expect(fixture.viewModel.failedPaths == [firstPath])
+    }
+
     @Test("保存時とサイズが違うファイルは削除せず、失敗として候補に残す")
     func confirmDeletion_sizeMismatch_keepsCandidate() async {
         let fixture = await makeFixture()
@@ -291,6 +389,19 @@ struct DeletionCandidatesViewModelTests {
 
         #expect(fixture.fileRepository.listedPaths == ["/"])
         #expect(fixture.fileRepository.deletedPaths == [rootPath])
+    }
+
+    @Test("ルート直下の候補を削除するときは親ディレクトリとして / を渡す")
+    func confirmDeletion_rootCandidate_passesSlashToDeleteFile() async {
+        let fixture = await makeFixture(paths: ["/a.mp4"])
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.deletedDirectories == ["/"])
+        #expect(fixture.fileRepository.deletedRawNames == ["a.mp4"])
+        #expect(fixture.fileRepository.deletedAtPathCalls.isEmpty)
+        #expect(fixture.viewModel.candidates.isEmpty)
     }
 
     @Test("同じ接続IDでも接続先が違う候補は一覧を取得せずに残し、一致する候補は削除する")
@@ -379,14 +490,21 @@ struct DeletionCandidatesViewModelTests {
         )
     }
 
-    private func makeItem(at path: String, type: DirectoryItem.ItemType = .video, size: Int64? = nil) -> DirectoryItem {
+    private func makeItem(
+        at path: String,
+        name: String? = nil,
+        type: DirectoryItem.ItemType = .video,
+        size: Int64? = nil,
+        fileId: UInt64? = nil
+    ) -> DirectoryItem {
         DirectoryItem(
-            name: (path as NSString).lastPathComponent,
+            name: name ?? (path as NSString).lastPathComponent,
             path: path,
             itemType: type,
             size: type == .directory ? nil : (size ?? fileSize),
             modifiedAt: nil,
-            createdAt: nil
+            createdAt: nil,
+            fileId: fileId
         )
     }
 

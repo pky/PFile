@@ -16,6 +16,21 @@ struct DeletionCandidateRepositoryImplTests {
         createdAt: nil
     )
 
+    @Test("候補の追加時にファイル ID を保存し、取得時に読み出せる")
+    func add_itemWithFileId_persistsFileId() async throws {
+        let container = try makeContainer()
+        let repository = DeletionCandidateRepositoryImpl(context: container.mainContext)
+        let connectionId = UUID()
+        var item = movie
+        item.fileId = 42
+
+        try await repository.add(connectionId: connectionId, locationKey: locationKey, item: item)
+
+        let reader = DeletionCandidateRepositoryImpl(context: ModelContext(container))
+        let candidates = try await reader.fetch(connectionId: connectionId)
+        #expect(candidates.map(\.fileId) == [42])
+    }
+
     @Test("同じ接続とパスを2回追加しても候補は1件になる")
     func add_duplicateConnectionAndPath_keepsOneCandidate() async throws {
         let container = try makeContainer()

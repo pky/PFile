@@ -31,7 +31,8 @@ final class MockDeletionCandidateRepository: DeletionCandidateRepository {
             locationKey: locationKey,
             path: item.path,
             name: item.name,
-            fileSize: item.size
+            fileSize: item.size,
+            fileId: item.fileId
         ))
     }
 
