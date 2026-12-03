@@ -213,22 +213,25 @@ struct DeletionCandidatesViewModelTests {
         #expect(fixture.viewModel.errorMessage != nil)
     }
 
-    @Test("親の一覧で正規化後の名前が一致する項目が1件なら削除できる")
-    func confirmDeletion_uniqueCanonicalName_deletesCandidate() async throws {
-        let candidatePath = "\(parentPath)/\(decomposedName)"
-        // 区切りを重ね、パス比較では一致せず名前で照合する状況を作る。
-        let listedItem = makeItem(at: "\(parentPath)//\(composedName)")
-        try #require(listedItem.path != candidatePath)
+    @Test("正規化後の名前が一致してもパスのバイト列が異なる1件は削除せずに候補を残す", arguments: [true, false])
+    func confirmDeletion_singleCanonicalEquivalentPath_keepsCandidate(candidateUsesDecomposedName: Bool) async throws {
+        let candidateName = candidateUsesDecomposedName ? decomposedName : composedName
+        let listedName = candidateUsesDecomposedName ? composedName : decomposedName
+        let candidatePath = "\(parentPath)/\(candidateName)"
+        let listedItem = makeItem(at: "\(parentPath)/\(listedName)", size: fileSize)
+        let candidatePathBytes = Array(candidatePath.utf8)
+        try #require(!listedItem.path.utf8.elementsEqual(candidatePathBytes))
         let fixture = await makeFixture(paths: [candidatePath])
-        fixture.fileRepository.directoryItemsByPath[parentPath] = [listedItem, makeItem(at: firstPath)]
+        fixture.fileRepository.directoryItemsByPath[parentPath] = [listedItem]
 
         fixture.viewModel.requestDeletion()
         await fixture.viewModel.confirmDeletion()
 
-        #expect(fixture.fileRepository.deletedPaths == [candidatePath])
-        #expect(fixture.viewModel.candidates.isEmpty)
-        #expect(fixture.viewModel.failedPaths.isEmpty)
-        #expect(fixture.viewModel.errorMessage == nil)
+        #expect(fixture.fileRepository.listedPaths == [parentPath])
+        #expect(fixture.fileRepository.deletedPaths.isEmpty)
+        #expect(fixture.viewModel.candidates.map { Array($0.path.utf8) } == [candidatePathBytes])
+        #expect(fixture.viewModel.failedPaths.map { Array($0.utf8) } == [candidatePathBytes])
+        #expect(fixture.viewModel.errorMessage != nil)
     }
 
     @Test("保存時とサイズが違うファイルは削除せず、失敗として候補に残す")
