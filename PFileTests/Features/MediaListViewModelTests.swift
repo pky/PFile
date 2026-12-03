@@ -19,6 +19,7 @@ private final class RecursiveLookupFileRepository: FileRepository {
     func upload(from localURL: URL, to remotePath: String, progress: ((Double) -> Void)?) async throws {}
     func createDirectory(at path: String) async throws {}
     func delete(at path: String) async throws {}
+    func deleteFile(inDirectory directoryPath: String, rawName: String) async throws {}
     func move(from sourcePath: String, to destinationPath: String) async throws {}
     func copy(from sourcePath: String, to destinationPath: String) async throws {}
     func rename(at path: String, to newName: String) async throws {}

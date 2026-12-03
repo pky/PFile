@@ -62,6 +62,18 @@ final class LocalFileRepository: FileRepository {
         try fileManager.removeItem(at: URL(fileURLWithPath: path))
     }
 
+    func deleteFile(inDirectory directoryPath: String, rawName: String) async throws {
+        guard !rawName.isEmpty, !rawName.unicodeScalars.contains("/") else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let fileURL = URL(fileURLWithPath: directoryPath, isDirectory: true)
+            .appendingPathComponent(rawName, isDirectory: false)
+        guard try fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory != true else {
+            throw POSIXError(.EISDIR)
+        }
+        try fileManager.removeItem(at: fileURL)
+    }
+
     func move(from sourcePath: String, to destinationPath: String) async throws {
         try fileManager.moveItem(at: URL(fileURLWithPath: sourcePath), to: URL(fileURLWithPath: destinationPath))
     }

@@ -10,6 +10,7 @@ final class DeletionCandidate {
     var path: String
     var name: String
     var fileSize: Int64?
+    var fileId: UInt64?
     var addedAt: Date
 
     init(
@@ -19,6 +20,7 @@ final class DeletionCandidate {
         path: String,
         name: String,
         fileSize: Int64? = nil,
+        fileId: UInt64? = nil,
         addedAt: Date = Date()
     ) {
         self.id = id
@@ -27,6 +29,7 @@ final class DeletionCandidate {
         self.path = path
         self.name = name
         self.fileSize = fileSize
+        self.fileId = fileId
         self.addedAt = addedAt
     }
 }
