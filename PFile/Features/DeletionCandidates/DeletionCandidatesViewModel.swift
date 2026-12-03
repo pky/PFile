@@ -122,7 +122,7 @@ final class DeletionCandidatesViewModel {
             $0.name.precomposedStringWithCanonicalMapping == name
         }
         guard matchingItems.count <= 1 else { throw DeletionCheckError.ambiguousName }
-        let item = items.first { $0.path == path } ?? matchingItems.first
+        let item = items.first { $0.path.unicodeScalars.elementsEqual(path.unicodeScalars) }
         guard let item else { throw DeletionCheckError.missingItem }
         guard !item.isDirectory else { throw DeletionCheckError.directory }
         if let fileSize, let currentSize = item.size, fileSize != currentSize {
