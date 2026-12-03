@@ -123,6 +123,7 @@ private struct DirectoryContentView: View {
     @State private var selectedRoute: MediaViewerRoute?
     @State private var showAddToListSheet = false
     @State private var showSearchSheet = false
+    @State private var showDeletionCandidates = false
     @State private var thumbnailChoiceItem: DirectoryItem?
     @State private var orientationContextID = UUID()
 
@@ -218,6 +219,17 @@ private struct DirectoryContentView: View {
                 .environment(\.appEnvironment, appEnvironment)
             }
         }
+        .sheet(isPresented: $showDeletionCandidates, onDismiss: {
+            Task { await viewModel?.loadDirectory() }
+        }) {
+            if let viewModel {
+                DeletionCandidatesView(
+                    connectionId: connection.id,
+                    candidateRepository: appEnvironment.deletionCandidateRepository,
+                    fileRepository: viewModel.listRegistrationFileRepository
+                )
+            }
+        }
         .sheet(item: $thumbnailChoiceItem) { item in
             if let viewModel {
                 ThumbnailChoiceView(
@@ -283,6 +295,14 @@ private struct DirectoryContentView: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    showDeletionCandidates = true
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .accessibilityLabel("削除候補")
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {

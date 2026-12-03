@@ -15,6 +15,7 @@ struct VideoPlayerView: View {
 
     @State private var currentIndex: Int
     @State private var viewModel: VideoPlayerViewModel?
+    @State private var deletionMarkViewModel: DeletionMarkViewModel?
     @State private var showAddToListSheet = false
     @State private var didSuspendForBackground = false
     @State private var backgroundResumePositionSeconds: Double = 0
@@ -39,6 +40,11 @@ struct VideoPlayerView: View {
         items.indices.contains(currentIndex) ? items[currentIndex] : nil
     }
 
+    private var currentVideoItem: DirectoryItem? {
+        guard let currentItem, currentItem.isVideo else { return nil }
+        return currentItem
+    }
+
     var body: some View {
         Group {
             if let viewModel {
@@ -53,7 +59,7 @@ struct VideoPlayerView: View {
                     resolutionText: viewModel.resolutionText,
                     canNavigateBackward: currentIndex > items.startIndex,
                     canNavigateForward: currentIndex < items.index(before: items.endIndex),
-                    errorMessage: viewModel.errorMessage,
+                    errorMessage: viewModel.errorMessage ?? deletionMarkViewModel?.errorMessage,
                     orientationScope: .remote,
                     onClose: {
                         dismiss()
@@ -71,6 +77,10 @@ struct VideoPlayerView: View {
                     },
                     onAddToList: {
                         showAddToListSheet = true
+                    },
+                    deletionMarked: currentVideoItem == nil ? nil : deletionMarkViewModel?.isMarked,
+                    onToggleDeletionMark: currentVideoItem.map { item in
+                        { Task { await deletionMarkViewModel?.toggle(item) } }
                     },
                     onNavigateBackward: currentIndex > items.startIndex ? {
                         await switchToItem(at: currentIndex - 1)
@@ -144,6 +154,14 @@ struct VideoPlayerView: View {
         .onAppear {
             let vm = makeViewModel(startPositionSeconds: startPositionSeconds)
             viewModel = vm
+        }
+        .task(id: currentIndex) {
+            let markViewModel = deletionMarkViewModel ?? DeletionMarkViewModel(
+                connectionId: connection.id,
+                repository: appEnvironment.deletionCandidateRepository
+            )
+            deletionMarkViewModel = markViewModel
+            await markViewModel.refresh(for: currentVideoItem)
         }
         .onDisappear {
             if let vm = viewModel {
