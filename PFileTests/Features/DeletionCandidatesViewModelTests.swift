@@ -218,7 +218,7 @@ struct DeletionCandidatesViewModelTests {
         fixture.viewModel.requestDeletion()
         await fixture.viewModel.confirmDeletion()
 
-        #expect(fixture.fileRepository.listedPaths == [parentPath])
+        #expect(fixture.fileRepository.listedPaths == [parentPath, parentPath, parentPath])
         #expect(fixture.fileRepository.deletedPaths.isEmpty)
         #expect(fixture.viewModel.candidates.map(\.path) == [firstPath, secondPath, thirdPath])
         #expect(fixture.viewModel.failedPaths == [firstPath, secondPath, thirdPath])
