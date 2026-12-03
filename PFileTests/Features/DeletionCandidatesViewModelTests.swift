@@ -10,6 +10,8 @@ struct DeletionCandidatesViewModelTests {
     private let firstPath = "/Movies/first.mp4"
     private let secondPath = "/Movies/second.mp4"
     private let thirdPath = "/Movies/third.mp4"
+    private let composedName = "\u{304C}.mp4"
+    private let decomposedName = "\u{304B}\u{3099}.mp4"
     private let fileSize: Int64 = 1024
 
     @Test("削除を承認すると候補の全パスを1回ずつ削除して一覧から外す")
@@ -190,6 +192,43 @@ struct DeletionCandidatesViewModelTests {
         #expect(fixture.viewModel.candidates.map(\.path) == [secondPath])
         #expect(fixture.viewModel.failedPaths == [secondPath])
         #expect(fixture.viewModel.errorMessage?.contains("1件") == true)
+    }
+
+    @Test("正規化後の名前が一致する項目が複数あれば、候補の表記にかかわらず削除を拒否する", arguments: [true, false])
+    func confirmDeletion_ambiguousCanonicalName_keepsCandidate(usesDecomposedName: Bool) async throws {
+        let composedItem = makeItem(at: "\(parentPath)/\(composedName)")
+        let decomposedItem = makeItem(at: "\(parentPath)/\(decomposedName)")
+        try #require(!composedItem.name.utf8.elementsEqual(decomposedItem.name.utf8))
+        let candidatePath = usesDecomposedName ? decomposedItem.path : composedItem.path
+        let fixture = await makeFixture(paths: [candidatePath])
+        fixture.fileRepository.directoryItemsByPath[parentPath] = [composedItem, decomposedItem]
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.deletedPaths.isEmpty)
+        #expect(fixture.viewModel.candidates.count == 1)
+        #expect(fixture.viewModel.candidates.first?.path.utf8.elementsEqual(candidatePath.utf8) == true)
+        #expect(fixture.viewModel.failedPaths == [candidatePath])
+        #expect(fixture.viewModel.errorMessage != nil)
+    }
+
+    @Test("親の一覧で正規化後の名前が一致する項目が1件なら削除できる")
+    func confirmDeletion_uniqueCanonicalName_deletesCandidate() async throws {
+        let candidatePath = "\(parentPath)/\(decomposedName)"
+        // 区切りを重ね、パス比較では一致せず名前で照合する状況を作る。
+        let listedItem = makeItem(at: "\(parentPath)//\(composedName)")
+        try #require(listedItem.path != candidatePath)
+        let fixture = await makeFixture(paths: [candidatePath])
+        fixture.fileRepository.directoryItemsByPath[parentPath] = [listedItem, makeItem(at: firstPath)]
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.deletedPaths == [candidatePath])
+        #expect(fixture.viewModel.candidates.isEmpty)
+        #expect(fixture.viewModel.failedPaths.isEmpty)
+        #expect(fixture.viewModel.errorMessage == nil)
     }
 
     @Test("保存時とサイズが違うファイルは削除せず、失敗として候補に残す")
