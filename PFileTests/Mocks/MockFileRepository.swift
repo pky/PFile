@@ -7,6 +7,9 @@ final class MockFileRepository: FileRepository {
     var directoryItemsByPath: [String: [DirectoryItem]] = [:]
     var shouldThrow = false
     var listedPaths: [String] = []
+    var deletedPaths: [String] = []
+    var failingDeletePaths: Set<String> = []
+    var beforeDelete: (@MainActor () async -> Void)?
 
     func listDirectory(at path: String) async throws -> [DirectoryItem] {
         if shouldThrow { throw TestError.mock }
@@ -33,7 +36,10 @@ final class MockFileRepository: FileRepository {
 
     func delete(at path: String) async throws {
         if shouldThrow { throw TestError.mock }
+        if failingDeletePaths.contains(path) { throw TestError.mock }
+        if let beforeDelete { await beforeDelete() }
         items.removeAll { $0.path == path }
+        deletedPaths.append(path)
     }
 
     func move(from sourcePath: String, to destinationPath: String) async throws {
