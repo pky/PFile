@@ -5,6 +5,7 @@ import Testing
 @MainActor
 struct DeletionCandidatesViewModelTests {
 
+    private static let locationKey = "nas.example.local|445|share"
     private let parentPath = "/Movies"
     private let firstPath = "/Movies/first.mp4"
     private let secondPath = "/Movies/second.mp4"
@@ -70,8 +71,8 @@ struct DeletionCandidatesViewModelTests {
         let otherConnectionId = UUID()
         let otherPath = "/Movies/other.mp4"
         let fixture = await makeFixture(additionalCandidates: [
-            DeletionCandidate(connectionId: otherConnectionId, path: otherPath, name: "other.mp4"),
-            DeletionCandidate(connectionId: otherConnectionId, path: firstPath, name: "first.mp4"),
+            DeletionCandidate(connectionId: otherConnectionId, locationKey: Self.locationKey, path: otherPath, name: "other.mp4"),
+            DeletionCandidate(connectionId: otherConnectionId, locationKey: Self.locationKey, path: firstPath, name: "first.mp4"),
         ])
 
         fixture.viewModel.requestDeletion()
@@ -232,15 +233,66 @@ struct DeletionCandidatesViewModelTests {
         #expect(fixture.fileRepository.deletedPaths == [rootPath])
     }
 
+    @Test("同じ接続IDでも接続先が違う候補は一覧を取得せずに残し、一致する候補は削除する")
+    func confirmDeletion_mismatchedLocation_skipsCandidateAndDeletesMatchingCandidate() async throws {
+        let connectionId = UUID()
+        let mismatchedParentPath = "/Archive"
+        let mismatchedItem = makeItem(at: "\(mismatchedParentPath)/sample.mp4")
+        let mismatchedCandidate = DeletionCandidate(
+            connectionId: connectionId,
+            locationKey: "other.example.local|445|share",
+            path: mismatchedItem.path,
+            name: mismatchedItem.name,
+            addedAt: Date(timeIntervalSinceReferenceDate: -1)
+        )
+        let fixture = await makeFixture(
+            paths: [firstPath],
+            additionalCandidates: [mismatchedCandidate],
+            connectionId: connectionId
+        )
+        fixture.fileRepository.directoryItemsByPath[mismatchedParentPath] = [mismatchedItem]
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.listedPaths == [parentPath])
+        #expect(fixture.fileRepository.deletedPaths == [firstPath])
+        #expect(fixture.viewModel.candidates.map(\.path) == [mismatchedItem.path])
+        #expect(fixture.viewModel.failedPaths == [mismatchedItem.path])
+        #expect(fixture.viewModel.errorMessage?.contains("1件") == true)
+        #expect(fixture.viewModel.errorMessage?.contains("印を付けたときと接続先が変わっています。") == true)
+        let remaining = try await fixture.candidateRepository.fetch(connectionId: connectionId)
+        #expect(remaining.map(\.path) == [mismatchedItem.path])
+    }
+
+    @Test("接続先が不明なら親の一覧も取得せず、すべての削除候補を失敗として残す")
+    func confirmDeletion_missingLocationKey_keepsAllCandidatesWithoutAccessingFiles() async throws {
+        let fixture = await makeFixture(currentLocationKey: nil)
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.listedPaths.isEmpty)
+        #expect(fixture.fileRepository.deletedPaths.isEmpty)
+        #expect(fixture.viewModel.candidates.map(\.path) == [firstPath, secondPath, thirdPath])
+        #expect(fixture.viewModel.failedPaths == [firstPath, secondPath, thirdPath])
+        #expect(fixture.viewModel.errorMessage?.contains("3件") == true)
+        #expect(fixture.viewModel.errorMessage?.contains("印を付けたときと接続先が変わっています。") == true)
+        let remaining = try await fixture.candidateRepository.fetch(connectionId: fixture.connectionId)
+        #expect(remaining.map(\.path) == [firstPath, secondPath, thirdPath])
+    }
+
     private func makeFixture(
         paths: [String]? = nil,
-        additionalCandidates: [DeletionCandidate] = []
+        additionalCandidates: [DeletionCandidate] = [],
+        connectionId: UUID = UUID(),
+        currentLocationKey: String? = DeletionCandidatesViewModelTests.locationKey
     ) async -> Fixture {
-        let connectionId = UUID()
         let items = (paths ?? [firstPath, secondPath, thirdPath]).map { makeItem(at: $0) }
         let candidates = items.enumerated().map { index, item in
             DeletionCandidate(
                 connectionId: connectionId,
+                locationKey: Self.locationKey,
                 path: item.path,
                 name: item.name,
                 fileSize: item.size,
@@ -254,6 +306,7 @@ struct DeletionCandidatesViewModelTests {
         }
         let viewModel = DeletionCandidatesViewModel(
             connectionId: connectionId,
+            locationKey: currentLocationKey,
             candidateRepository: candidateRepository,
             fileRepository: fileRepository
         )

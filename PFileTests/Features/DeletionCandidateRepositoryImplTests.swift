@@ -6,6 +6,7 @@ import Testing
 @MainActor
 struct DeletionCandidateRepositoryImplTests {
 
+    private let locationKey = "nas.example.local|445|share"
     private let movie = DirectoryItem(
         name: "sample.mp4",
         path: "/Movies/sample.mp4",
@@ -21,8 +22,8 @@ struct DeletionCandidateRepositoryImplTests {
         let repository = DeletionCandidateRepositoryImpl(context: container.mainContext)
         let connectionId = UUID()
 
-        try await repository.add(connectionId: connectionId, item: movie)
-        try await repository.add(connectionId: connectionId, item: movie)
+        try await repository.add(connectionId: connectionId, locationKey: locationKey, item: movie)
+        try await repository.add(connectionId: connectionId, locationKey: locationKey, item: movie)
 
         let candidates = try await repository.fetch(connectionId: connectionId)
         #expect(candidates.map(\.path) == [movie.path])
@@ -34,8 +35,8 @@ struct DeletionCandidateRepositoryImplTests {
         let repository = DeletionCandidateRepositoryImpl(context: container.mainContext)
         let firstConnectionId = UUID()
         let secondConnectionId = UUID()
-        try await repository.add(connectionId: firstConnectionId, item: movie)
-        try await repository.add(connectionId: secondConnectionId, item: movie)
+        try await repository.add(connectionId: firstConnectionId, locationKey: locationKey, item: movie)
+        try await repository.add(connectionId: secondConnectionId, locationKey: locationKey, item: movie)
 
         let firstCandidates = try await repository.fetch(connectionId: firstConnectionId)
         let secondCandidates = try await repository.fetch(connectionId: secondConnectionId)
@@ -50,8 +51,8 @@ struct DeletionCandidateRepositoryImplTests {
         let repository = DeletionCandidateRepositoryImpl(context: container.mainContext)
         let connectionId = UUID()
         let otherConnectionId = UUID()
-        try await repository.add(connectionId: connectionId, item: movie)
-        try await repository.add(connectionId: otherConnectionId, item: movie)
+        try await repository.add(connectionId: connectionId, locationKey: locationKey, item: movie)
+        try await repository.add(connectionId: otherConnectionId, locationKey: locationKey, item: movie)
         let existed = try await repository.contains(connectionId: connectionId, path: movie.path)
         try #require(existed)
 

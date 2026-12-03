@@ -5,6 +5,8 @@ import Foundation
 final class MockDeletionCandidateRepository: DeletionCandidateRepository {
 
     var shouldThrow = false
+    private(set) var addCallCount = 0
+    private(set) var removeCallCount = 0
     private var candidates: [DeletionCandidate]
 
     init(candidates: [DeletionCandidate] = []) {
@@ -21,10 +23,12 @@ final class MockDeletionCandidateRepository: DeletionCandidateRepository {
         return candidates.contains { $0.connectionId == connectionId && $0.path == path }
     }
 
-    func add(connectionId: UUID, item: DirectoryItem) async throws {
+    func add(connectionId: UUID, locationKey: String, item: DirectoryItem) async throws {
+        addCallCount += 1
         if try await contains(connectionId: connectionId, path: item.path) { return }
         candidates.append(DeletionCandidate(
             connectionId: connectionId,
+            locationKey: locationKey,
             path: item.path,
             name: item.name,
             fileSize: item.size
@@ -32,6 +36,7 @@ final class MockDeletionCandidateRepository: DeletionCandidateRepository {
     }
 
     func remove(connectionId: UUID, path: String) async throws {
+        removeCallCount += 1
         if shouldThrow { throw TestError.mock }
         candidates.removeAll { $0.connectionId == connectionId && $0.path == path }
     }
