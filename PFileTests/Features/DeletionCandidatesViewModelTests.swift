@@ -157,6 +157,24 @@ struct DeletionCandidatesViewModelTests {
         #expect(fixture.viewModel.errorMessage?.contains("1件") == true)
     }
 
+    @Test("先の候補を削除した直後にディレクトリへ置き換わった候補は削除せずに残す")
+    func confirmDeletion_replacedByDirectoryAfterFirstDelete_keepsCandidate() async {
+        let fixture = await makeFixture(paths: [firstPath, secondPath])
+        let replacement = makeItem(at: secondPath, type: .directory)
+        fixture.fileRepository.afterDelete = { [weak fileRepository = fixture.fileRepository] path in
+            guard path == firstPath else { return }
+            fileRepository?.directoryItemsByPath[parentPath] = [replacement]
+        }
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.fileRepository.listedPaths == [parentPath, parentPath])
+        #expect(fixture.fileRepository.deletedPaths == [firstPath])
+        #expect(fixture.viewModel.failedPaths == [secondPath])
+        #expect(fixture.viewModel.candidates.map(\.path) == [secondPath])
+    }
+
     @Test("親ディレクトリの一覧にない候補は削除せず、失敗として残す")
     func confirmDeletion_missingItem_keepsCandidate() async {
         let fixture = await makeFixture()
@@ -207,14 +225,14 @@ struct DeletionCandidatesViewModelTests {
         #expect(fixture.viewModel.errorMessage?.contains("3件") == true)
     }
 
-    @Test("同じ親ディレクトリに候補が3件あっても一覧は1回だけ取得する")
-    func confirmDeletion_sameParent_listsDirectoryOnce() async {
+    @Test("同じ親ディレクトリに候補が3件あるときは削除の直前に候補ごとに一覧を取得する")
+    func confirmDeletion_sameParent_listsDirectoryBeforeEachDeletion() async {
         let fixture = await makeFixture()
 
         fixture.viewModel.requestDeletion()
         await fixture.viewModel.confirmDeletion()
 
-        #expect(fixture.fileRepository.listedPaths == [parentPath])
+        #expect(fixture.fileRepository.listedPaths == [parentPath, parentPath, parentPath])
         #expect(fixture.fileRepository.deletedPaths == [firstPath, secondPath, thirdPath])
     }
 
