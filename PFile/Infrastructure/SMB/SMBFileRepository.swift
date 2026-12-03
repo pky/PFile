@@ -33,6 +33,7 @@ final class SMBFileRepository: FileRepository {
     func upload(from localURL: URL, to remotePath: String, progress: ((Double) -> Void)?) async throws { throw SMBClientError.simulatorUnsupported }
     func createDirectory(at path: String) async throws { throw SMBClientError.simulatorUnsupported }
     func delete(at path: String) async throws { throw SMBClientError.simulatorUnsupported }
+    func deleteFile(inDirectory directoryPath: String, rawName: String) async throws { throw SMBClientError.simulatorUnsupported }
     func move(from sourcePath: String, to destinationPath: String) async throws { throw SMBClientError.simulatorUnsupported }
     func copy(from sourcePath: String, to destinationPath: String) async throws { throw SMBClientError.simulatorUnsupported }
     func rename(at path: String, to newName: String) async throws { throw SMBClientError.simulatorUnsupported }
@@ -92,6 +93,17 @@ final class SMBFileRepository: FileRepository {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             client.removeItem(atPath: resolvedPath) { e in e == nil ? cont.resume() : cont.resume(throwing: e!) }
         }
+    }
+
+    func deleteFile(inDirectory directoryPath: String, rawName: String) async throws {
+        // AMSMB2 は前後の "/" と "\" を外すので、区切りになる文字を含む名前は別の対象を指しうる。
+        guard !rawName.isEmpty, !rawName.unicodeScalars.contains("/"), !rawName.unicodeScalars.contains("\\") else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let client = try await connectedClient()
+        let resolvedDirectory = try await resolveExistingPath(directoryPath, client: client, preferDirectoryListing: true)
+        let path = resolvedDirectory.isEmpty ? rawName : "\(resolvedDirectory)/\(rawName)"
+        try await client.removeFile(atPath: path)
     }
 
     func move(from sourcePath: String, to destinationPath: String) async throws {

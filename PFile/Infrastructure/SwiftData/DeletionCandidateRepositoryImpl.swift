@@ -30,7 +30,8 @@ final class DeletionCandidateRepositoryImpl: DeletionCandidateRepository {
             locationKey: locationKey,
             path: item.path,
             name: item.name,
-            fileSize: item.size
+            fileSize: item.size,
+            fileId: item.fileId
         ))
         try save()
     }
