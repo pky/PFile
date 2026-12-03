@@ -11,16 +11,19 @@ final class DeletionCandidatesViewModel {
     private(set) var failedPaths: Set<String> = []
 
     private let connectionId: UUID
+    private let locationKey: String?
     private let candidateRepository: any DeletionCandidateRepository
     private let fileRepository: any FileRepository
     private var isUnmarking = false
 
     init(
         connectionId: UUID,
+        locationKey: String?,
         candidateRepository: any DeletionCandidateRepository,
         fileRepository: any FileRepository
     ) {
         self.connectionId = connectionId
+        self.locationKey = locationKey
         self.candidateRepository = candidateRepository
         self.fileRepository = fileRepository
     }
@@ -63,16 +66,19 @@ final class DeletionCandidatesViewModel {
         isDeleting = true
         defer { isDeleting = false }
 
-        let deletionTargets = candidates.map { (path: $0.path, fileSize: $0.fileSize) }
+        let deletionTargets = candidates.map { (path: $0.path, fileSize: $0.fileSize, locationKey: $0.locationKey) }
         failedPaths = []
         errorMessage = nil
         var directoryListings: [String: Result<[DirectoryItem], Error>] = [:]
         var deletionFailureCount = 0
-        var firstDeletionFailure: String?
+        var deletionFailureReason: String?
         var candidateRemovalFailureCount = 0
 
-        for (path, fileSize) in deletionTargets {
+        for (path, fileSize, markedLocationKey) in deletionTargets {
             do {
+                guard let locationKey, markedLocationKey == locationKey else {
+                    throw DeletionCheckError.locationMismatch
+                }
                 try Task.checkCancellation()
                 let parent = (path as NSString).deletingLastPathComponent
                 let parentPath = parent.isEmpty ? "/" : parent
@@ -94,8 +100,8 @@ final class DeletionCandidatesViewModel {
             } catch {
                 failedPaths.insert(path)
                 deletionFailureCount += 1
-                if firstDeletionFailure == nil {
-                    firstDeletionFailure = error.localizedDescription
+                if deletionFailureReason == nil || (error as? DeletionCheckError) == .locationMismatch {
+                    deletionFailureReason = error.localizedDescription
                 }
                 continue
             }
@@ -110,8 +116,8 @@ final class DeletionCandidatesViewModel {
 
         await load()
         var messages: [String] = []
-        if let firstDeletionFailure {
-            messages.append("\(deletionFailureCount)件を削除できませんでした。\(firstDeletionFailure)")
+        if let deletionFailureReason {
+            messages.append("\(deletionFailureCount)件を削除できませんでした。\(deletionFailureReason)")
         }
         if candidateRemovalFailureCount > 0 {
             messages.append("\(candidateRemovalFailureCount)件はNASから削除しましたが、候補から外せませんでした。")
@@ -135,12 +141,14 @@ final class DeletionCandidatesViewModel {
     }
 
     private enum DeletionCheckError: LocalizedError {
+        case locationMismatch
         case missingItem
         case directory
         case sizeMismatch
 
         var errorDescription: String? {
             switch self {
+            case .locationMismatch: "印を付けたときと接続先が変わっています。"
             case .missingItem: "親ディレクトリの一覧に対象のファイルがありません。"
             case .directory: "対象がディレクトリに変わっています。"
             case .sizeMismatch: "候補に追加したときとファイルサイズが異なります。"

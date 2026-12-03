@@ -5,6 +5,8 @@ import SwiftData
 final class DeletionCandidate {
     @Attribute(.unique) var id: UUID
     var connectionId: UUID
+    // 既存の候補は空の接続先で移行し、照合で削除対象から外す。
+    var locationKey: String = ""
     var path: String
     var name: String
     var fileSize: Int64?
@@ -13,6 +15,7 @@ final class DeletionCandidate {
     init(
         id: UUID = UUID(),
         connectionId: UUID,
+        locationKey: String,
         path: String,
         name: String,
         fileSize: Int64? = nil,
@@ -20,6 +23,7 @@ final class DeletionCandidate {
     ) {
         self.id = id
         self.connectionId = connectionId
+        self.locationKey = locationKey
         self.path = path
         self.name = name
         self.fileSize = fileSize

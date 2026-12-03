@@ -21,12 +21,13 @@ final class DeletionCandidateRepositoryImpl: DeletionCandidateRepository {
         try findCandidate(connectionId: connectionId, path: path) != nil
     }
 
-    func add(connectionId: UUID, item: DirectoryItem) async throws {
+    func add(connectionId: UUID, locationKey: String, item: DirectoryItem) async throws {
         guard !item.isDirectory,
               try findCandidate(connectionId: connectionId, path: item.path) == nil else { return }
 
         context.insert(DeletionCandidate(
             connectionId: connectionId,
+            locationKey: locationKey,
             path: item.path,
             name: item.name,
             fileSize: item.size

@@ -8,13 +8,15 @@ final class DeletionMarkViewModel {
     private(set) var errorMessage: String?
 
     private let connectionId: UUID
+    private let locationKey: String?
     private let repository: any DeletionCandidateRepository
     private var currentPath: String?
     private var refreshID = UUID()
     private var togglingPath: String?
 
-    init(connectionId: UUID, repository: any DeletionCandidateRepository) {
+    init(connectionId: UUID, locationKey: String?, repository: any DeletionCandidateRepository) {
         self.connectionId = connectionId
+        self.locationKey = locationKey
         self.repository = repository
     }
 
@@ -43,6 +45,10 @@ final class DeletionMarkViewModel {
 
     func toggle(_ item: DirectoryItem) async {
         guard !item.isDirectory, togglingPath == nil else { return }
+        guard let locationKey else {
+            errorMessage = "接続先を確かめられないため、印を付けられません。"
+            return
+        }
         currentPath = item.path
         togglingPath = item.path
         defer { togglingPath = nil }
@@ -52,7 +58,7 @@ final class DeletionMarkViewModel {
             if marked {
                 try await repository.remove(connectionId: connectionId, path: item.path)
             } else {
-                try await repository.add(connectionId: connectionId, item: item)
+                try await repository.add(connectionId: connectionId, locationKey: locationKey, item: item)
             }
 
             guard currentPath == item.path else { return }

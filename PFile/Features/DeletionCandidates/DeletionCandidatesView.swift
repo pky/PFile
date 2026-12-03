@@ -6,11 +6,13 @@ struct DeletionCandidatesView: View {
 
     init(
         connectionId: UUID,
+        locationKey: String?,
         candidateRepository: any DeletionCandidateRepository,
         fileRepository: any FileRepository
     ) {
         _viewModel = State(initialValue: DeletionCandidatesViewModel(
             connectionId: connectionId,
+            locationKey: locationKey,
             candidateRepository: candidateRepository,
             fileRepository: fileRepository
         ))

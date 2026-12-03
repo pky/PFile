@@ -158,6 +158,7 @@ struct VideoPlayerView: View {
         .task(id: currentIndex) {
             let markViewModel = deletionMarkViewModel ?? DeletionMarkViewModel(
                 connectionId: connection.id,
+                locationKey: DeletionCandidateLocation.key(for: connection, clientManager: appEnvironment.smbClientManager),
                 repository: appEnvironment.deletionCandidateRepository
             )
             deletionMarkViewModel = markViewModel

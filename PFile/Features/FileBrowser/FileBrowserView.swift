@@ -220,14 +220,16 @@ private struct DirectoryContentView: View {
             }
         }
         .sheet(isPresented: $showDeletionCandidates, onDismiss: {
-            Task { await viewModel?.loadDirectory() }
+            Task {
+                let viewModels = cachedViewModels.values
+                await viewModel?.loadDirectory()
+                for cachedViewModel in viewModels where cachedViewModel !== viewModel {
+                    await cachedViewModel.loadDirectory()
+                }
+            }
         }) {
             if let viewModel {
-                DeletionCandidatesView(
-                    connectionId: connection.id,
-                    candidateRepository: appEnvironment.deletionCandidateRepository,
-                    fileRepository: viewModel.listRegistrationFileRepository
-                )
+                deletionCandidatesView(fallbackFileRepository: viewModel.listRegistrationFileRepository)
             }
         }
         .sheet(item: $thumbnailChoiceItem) { item in
@@ -258,6 +260,28 @@ private struct DirectoryContentView: View {
         .onDisappear {
             OrientationService.shared.deactivate(contextID: orientationContextID)
         }
+    }
+
+    private func deletionCandidatesView(fallbackFileRepository: any FileRepository) -> DeletionCandidatesView {
+        // 照合と削除で同じホストとポートを使い、ブラウザの接続キャッシュから分離する。
+        let targetConnection = RemoteConnection(
+            id: connection.id,
+            displayName: connection.displayName,
+            serviceType: connection.serviceType,
+            host: connection.host,
+            port: connection.port,
+            keychainIdentifier: connection.keychainIdentifier
+        )
+        let locationKey = DeletionCandidateLocation.key(for: targetConnection, clientManager: appEnvironment.smbClientManager)
+        let repository = locationKey.flatMap { _ in
+            try? SMBFileRepository(connection: targetConnection, clientManager: SMBClientManager())
+        }
+        return DeletionCandidatesView(
+            connectionId: connection.id,
+            locationKey: repository == nil ? nil : locationKey,
+            candidateRepository: appEnvironment.deletionCandidateRepository,
+            fileRepository: repository ?? fallbackFileRepository
+        )
     }
 
     // MARK: - ツールバー
