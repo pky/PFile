@@ -159,6 +159,7 @@ final class AppEnvironment {
     let localFolderSourceRepository: any LocalFolderSourceRepository
     let mediaListRepository: any MediaListRepository
     let watchHistoryRepository: any WatchHistoryRepository
+    let deletionCandidateRepository: any DeletionCandidateRepository
     let playbackHistoryService: PlaybackHistoryService
     let purchaseService: PurchaseService
 
@@ -178,6 +179,7 @@ final class AppEnvironment {
             MediaList.self,
             MediaFile.self,
             WatchHistory.self,
+            DeletionCandidate.self,
         ])
         let config = ModelConfiguration(schema: schema)
         let container: ModelContainer
@@ -193,6 +195,8 @@ final class AppEnvironment {
         self.localFolderSourceRepository = LocalFolderSourceRepositoryImpl(context: context)
         self.mediaListRepository = MediaListRepositoryImpl(context: context)
         self.watchHistoryRepository = WatchHistoryRepositoryImpl(context: context)
+        // 保存失敗時に候補の変更だけをロールバックできるよう、専用コンテキストを使う。
+        self.deletionCandidateRepository = DeletionCandidateRepositoryImpl(context: ModelContext(container))
 
         self.smbClientManager = SMBClientManager()
         self.appDataBackupService = AppDataBackupService(

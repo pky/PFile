@@ -115,6 +115,8 @@ struct MediaViewerTopBar: View {
     let shareURL: URL?
     let showShareButton: Bool
     let showAirPlayButton: Bool
+    let deletionMarked: Bool?
+    let onToggleDeletionMark: (() -> Void)?
 
     init(
         title: String,
@@ -126,7 +128,9 @@ struct MediaViewerTopBar: View {
         onAddToList: (() -> Void)? = nil,
         shareURL: URL? = nil,
         showShareButton: Bool = false,
-        showAirPlayButton: Bool = false
+        showAirPlayButton: Bool = false,
+        deletionMarked: Bool? = nil,
+        onToggleDeletionMark: (() -> Void)? = nil
     ) {
         self.title = title
         self.onClose = onClose
@@ -138,6 +142,8 @@ struct MediaViewerTopBar: View {
         self.shareURL = shareURL
         self.showShareButton = showShareButton
         self.showAirPlayButton = showAirPlayButton
+        self.deletionMarked = deletionMarked
+        self.onToggleDeletionMark = onToggleDeletionMark
     }
 
     var body: some View {
@@ -178,6 +184,14 @@ struct MediaViewerTopBar: View {
                 if let onAddToList {
                     MediaViewerIconButton(systemImage: "text.badge.plus", action: onAddToList)
                 }
+                if let deletionMarked, let onToggleDeletionMark {
+                    MediaViewerIconButton(
+                        systemImage: deletionMarked ? "trash.fill" : "trash",
+                        foregroundColor: deletionMarked ? .red : .white,
+                        action: onToggleDeletionMark
+                    )
+                    .accessibilityLabel(deletionMarked ? "いらない印を外す" : "いらない")
+                }
                 if showShareButton, let shareURL {
                     MediaViewerShareButton(url: shareURL)
                 }
@@ -187,6 +201,7 @@ struct MediaViewerTopBar: View {
                 } else if onControlsToggle == nil,
                           orientationLabel == nil,
                           onAddToList == nil,
+                          (deletionMarked == nil || onToggleDeletionMark == nil),
                           shareURL == nil {
                     Color.clear
                         .frame(width: 44, height: 44)
@@ -288,13 +303,14 @@ struct MediaViewerClockOverlay: View {
 
 struct MediaViewerIconButton: View {
     let systemImage: String
+    var foregroundColor: Color = .white
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(foregroundColor)
                 .frame(width: 44, height: 44)
                 .background(.black.opacity(0.4))
                 .clipShape(Circle())
@@ -611,6 +627,8 @@ struct MediaVideoScreen<Renderer: View>: View {
     let onClose: () async -> Void
     let onReturnHome: (() async -> Void)?
     let onAddToList: (() -> Void)?
+    let deletionMarked: Bool?
+    let onToggleDeletionMark: (() -> Void)?
     let onNavigateBackward: (() async -> Void)?
     let onNavigateForward: (() async -> Void)?
     let onPlayPause: () -> Void
@@ -652,6 +670,8 @@ struct MediaVideoScreen<Renderer: View>: View {
         onClose: @escaping () async -> Void,
         onReturnHome: (() async -> Void)? = nil,
         onAddToList: (() -> Void)?,
+        deletionMarked: Bool? = nil,
+        onToggleDeletionMark: (() -> Void)? = nil,
         onNavigateBackward: (() async -> Void)?,
         onNavigateForward: (() async -> Void)?,
         onPlayPause: @escaping () -> Void,
@@ -680,6 +700,8 @@ struct MediaVideoScreen<Renderer: View>: View {
         self.onClose = onClose
         self.onReturnHome = onReturnHome
         self.onAddToList = onAddToList
+        self.deletionMarked = deletionMarked
+        self.onToggleDeletionMark = onToggleDeletionMark
         self.onNavigateBackward = onNavigateBackward
         self.onNavigateForward = onNavigateForward
         self.onPlayPause = onPlayPause
@@ -749,7 +771,9 @@ struct MediaVideoScreen<Renderer: View>: View {
                         onAddToList: onAddToList,
                         shareURL: effectiveShareURL,
                         showShareButton: effectiveShareURL != nil,
-                        showAirPlayButton: showAirPlayButton
+                        showAirPlayButton: showAirPlayButton,
+                        deletionMarked: deletionMarked,
+                        onToggleDeletionMark: onToggleDeletionMark
                     )
 
                     Spacer()

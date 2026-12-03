@@ -110,6 +110,12 @@ struct FileBrowserView: View {
 
 private struct DirectoryContentView: View {
 
+    private struct DeletionSession {
+        let clientManager: SMBClientManager
+        let locationKey: String?
+        let fileRepository: any FileRepository
+    }
+
     @Environment(\.appEnvironment) private var appEnvironment
     let connection: RemoteConnection
     let source: ContentSource
@@ -123,6 +129,8 @@ private struct DirectoryContentView: View {
     @State private var selectedRoute: MediaViewerRoute?
     @State private var showAddToListSheet = false
     @State private var showSearchSheet = false
+    @State private var showDeletionCandidates = false
+    @State private var deletionSession: DeletionSession?
     @State private var thumbnailChoiceItem: DirectoryItem?
     @State private var orientationContextID = UUID()
 
@@ -218,6 +226,30 @@ private struct DirectoryContentView: View {
                 .environment(\.appEnvironment, appEnvironment)
             }
         }
+        .sheet(isPresented: $showDeletionCandidates, onDismiss: {
+            guard let deletionSession else { return }
+            deletionSession.clientManager.disconnectAll()
+            self.deletionSession = nil
+
+            let currentPath = navigationPath.last ?? connection.startPath
+            let paths = [currentPath, connection.startPath] + navigationPath
+            let viewModels = paths.compactMap { cachedViewModels[$0] }
+            Task {
+                var reloadedViewModels: Set<ObjectIdentifier> = []
+                for cachedViewModel in viewModels where reloadedViewModels.insert(ObjectIdentifier(cachedViewModel)).inserted {
+                    await cachedViewModel.loadDirectory()
+                }
+            }
+        }) {
+            if let deletionSession {
+                DeletionCandidatesView(
+                    connectionId: connection.id,
+                    locationKey: deletionSession.locationKey,
+                    candidateRepository: appEnvironment.deletionCandidateRepository,
+                    fileRepository: deletionSession.fileRepository
+                )
+            }
+        }
         .sheet(item: $thumbnailChoiceItem) { item in
             if let viewModel {
                 ThumbnailChoiceView(
@@ -246,6 +278,28 @@ private struct DirectoryContentView: View {
         .onDisappear {
             OrientationService.shared.deactivate(contextID: orientationContextID)
         }
+    }
+
+    private func makeDeletionSession(fallbackFileRepository: any FileRepository) -> DeletionSession {
+        // 照合と削除で同じホストとポートを使い、ブラウザの接続キャッシュから分離する。
+        let targetConnection = RemoteConnection(
+            id: connection.id,
+            displayName: connection.displayName,
+            serviceType: connection.serviceType,
+            host: connection.host,
+            port: connection.port,
+            keychainIdentifier: connection.keychainIdentifier
+        )
+        let clientManager = SMBClientManager()
+        let locationKey = DeletionCandidateLocation.key(for: targetConnection, clientManager: appEnvironment.smbClientManager)
+        let repository = locationKey.flatMap { _ in
+            try? SMBFileRepository(connection: targetConnection, clientManager: clientManager)
+        }
+        return DeletionSession(
+            clientManager: clientManager,
+            locationKey: repository == nil ? nil : locationKey,
+            fileRepository: repository ?? fallbackFileRepository
+        )
     }
 
     // MARK: - ツールバー
@@ -283,6 +337,18 @@ private struct DirectoryContentView: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    guard deletionSession == nil else { return }
+                    deletionSession = makeDeletionSession(
+                        fallbackFileRepository: viewModel.listRegistrationFileRepository
+                    )
+                    showDeletionCandidates = true
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .accessibilityLabel("削除候補")
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
