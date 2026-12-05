@@ -1164,7 +1164,7 @@ private struct LocalVLCPlayerView: UIViewRepresentable {
     let player: VLCMediaPlayer
 
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = VLCDrawableView()
         view.backgroundColor = .black
         player.drawable = view
         return view

@@ -275,7 +275,7 @@ private struct VLCPlayerView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = VLCDrawableView()
         view.backgroundColor = .black
         view.isUserInteractionEnabled = false
         player.drawable = view
