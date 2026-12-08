@@ -38,6 +38,13 @@ struct VideoPlayerInteractiveSeekPolicy {
     static let previewMinimumInterval: TimeInterval = 0.1
 }
 
+private enum DirectSMBPlaybackStallPolicy {
+    static let checkInterval: TimeInterval = 1
+    static let stallTimeout: TimeInterval = 10
+    static let recoveryLimit = 2
+    static let endTolerance: TimeInterval = 5
+}
+
 enum VideoPlaybackRoute: String, Hashable {
     case directSMB = "direct_smb"
     case httpProxy = "http_proxy"
@@ -188,6 +195,9 @@ final class VideoPlayerViewModel: NSObject {
     private var triedRoutes: Set<VideoPlaybackRoute> = []
     private var startupFallbackTask: Task<Void, Never>?
     private var startupTimelineWatchdogTask: Task<Void, Never>?
+    private var directSMBPlaybackWatchdogTask: Task<Void, Never>?
+    private var lastPlaybackProgressAt: TimeInterval = 0
+    private var directSMBStallRecoveryCount = 0
     private var currentStartupStartPositionSeconds: Double = 0
     private var directSMBStartupRetryCount = 0
     private var isInteractiveSeeking = false
@@ -324,6 +334,7 @@ final class VideoPlayerViewModel: NSObject {
         startupFallbackTask = nil
         startupTimelineWatchdogTask?.cancel()
         startupTimelineWatchdogTask = nil
+        stopDirectSMBPlaybackWatchdog()
         interactiveSeekDiagnosticsFinalizeTask?.cancel()
         if interactiveSeekDiagnostics != nil { logInteractiveSeekDiagnosticsSummary(result: "cancelled") }
         interactiveSeekDiagnosticsFinalizeTask = nil
@@ -384,6 +395,7 @@ final class VideoPlayerViewModel: NSObject {
         }
 #endif
         let newMs = Int32(max(0, currentPositionSeconds + seconds) * 1000)
+        lastPlaybackProgressAt = ProcessInfo.processInfo.systemUptime
         player.time = VLCTime(int: newMs)
     }
 
@@ -395,6 +407,7 @@ final class VideoPlayerViewModel: NSObject {
         }
 #endif
         guard let target = VideoSeekState.clamped(seconds, duration: durationSeconds) else { return }
+        lastPlaybackProgressAt = ProcessInfo.processInfo.systemUptime
         // フォールバック準備中の操作も、新しいmediaの開始位置へ引き継ぐ。
         if player.media == nil {
             pendingVLCSeekSeconds = target
@@ -469,6 +482,7 @@ final class VideoPlayerViewModel: NSObject {
 
     func endInteractiveSeek() {
         guard isInteractiveSeeking else { return }
+        lastPlaybackProgressAt = ProcessInfo.processInfo.systemUptime
         stopScrubPreview()
         var finalSeekSeconds: Double?
         if let pendingInteractiveSeekSeconds {
@@ -999,6 +1013,9 @@ final class VideoPlayerViewModel: NSObject {
     }
 
     func playIfReady(trigger: String) {
+        if !vlcIntendsToPlay {
+            lastPlaybackProgressAt = ProcessInfo.processInfo.systemUptime
+        }
         vlcIntendsToPlay = true
         if isInteractiveSeeking { wasPlayingBeforeInteractiveSeek = true }
         guard player.media != nil else {
@@ -1072,6 +1089,7 @@ final class VideoPlayerViewModel: NSObject {
         startupFallbackTask = nil
         startupTimelineWatchdogTask?.cancel()
         startupTimelineWatchdogTask = nil
+        stopDirectSMBPlaybackWatchdog()
         setupTask?.cancel()
         setupTask = nil
         stopScrubFrameStats()
@@ -1111,6 +1129,11 @@ final class VideoPlayerViewModel: NSObject {
         didLogStartupBufferingBeforeTimeline = false
         VideoPlayerDiagnostics.logMemory(event: "teardown_end_\(trigger)", playerID: playerID)
         MediaDiagnostics.playback("event=teardown_end mediaID=\(mediaID) playerID=\(playerID) trigger=\(trigger)")
+    }
+
+    private func stopDirectSMBPlaybackWatchdog() {
+        directSMBPlaybackWatchdogTask?.cancel()
+        directSMBPlaybackWatchdogTask = nil
     }
 
     private func replaceVLCMedia(with media: VLCMedia?, retiringPlayer: Bool = false) {
@@ -1521,6 +1544,7 @@ final class VideoPlayerViewModel: NSObject {
     }
 
     private func startVLCRouteFallback(from failedRoute: VideoPlaybackRoute, to nextRoute: VideoPlaybackRoute) {
+        stopDirectSMBPlaybackWatchdog()
         tearDownScrubOverlay()
         let startPositionSeconds = currentPositionSeconds > 0
             ? currentPositionSeconds : currentStartupStartPositionSeconds
@@ -1792,7 +1816,8 @@ final class VideoPlayerViewModel: NSObject {
         let startPositionSeconds = pendingVLCSeekSeconds ?? startPositionSeconds
         pendingVLCSeekSeconds = nil
         currentStartupStartPositionSeconds = startPositionSeconds
-        hasObservedPlayableTimeline = false
+        // 再生途中の付け直し後も、時刻通知が来なければ再び詰まりを検知する。
+        hasObservedPlayableTimeline = directSMBStallRecoveryCount > 0
         didLogStartupBufferingBeforeTimeline = false
         lastObservedPlaybackTimeMs = nil
         startupPlaybackPath = .directSMB
@@ -1883,16 +1908,67 @@ final class VideoPlayerViewModel: NSObject {
             extra: "originalStart: \(currentStartupStartPositionSeconds) | retryStart: \(retryStartPosition) | reason: timeline_not_ready"
         )
 
+        reattachDirectSMBMedia(url: url, startPositionSeconds: retryStartPosition)
+    }
+
+    private func reattachDirectSMBMedia(url: URL, startPositionSeconds: Double) {
         stopScrubFrameStats()
         logPlaybackFrameReport()
         hasEverStartedPlaying = false
         startupDidLogPlaying = false
         playRequestedAt = 0
-        currentPositionSeconds = retryStartPosition
+        currentPositionSeconds = startPositionSeconds
         durationSeconds = 0
         player.stop()
         replaceVLCMedia(with: nil)
-        attachDirectSMBMedia(url: url, startPositionSeconds: retryStartPosition)
+        attachDirectSMBMedia(url: url, startPositionSeconds: startPositionSeconds)
+    }
+
+    private var canRecoverDirectSMBPlayback: Bool {
+        startupPlaybackPath == .directSMB && !usesAVPlayer && vlcIntendsToPlay
+            && !isInteractiveSeeking && !isVLCDeferredPausePending
+            && !isTearingDownPlayback && !isSetupCancelled
+            && player.media != nil && hasObservedPlayableTimeline
+    }
+
+    private func startDirectSMBPlaybackWatchdog() {
+        guard startupPlaybackPath == .directSMB, !usesAVPlayer,
+              !isTearingDownPlayback, !isSetupCancelled,
+              directSMBPlaybackWatchdogTask == nil else { return }
+
+        lastPlaybackProgressAt = ProcessInfo.processInfo.systemUptime
+        directSMBPlaybackWatchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(DirectSMBPlaybackStallPolicy.checkInterval))
+                guard !Task.isCancelled, let self else { return }
+                self.checkDirectSMBPlaybackProgress()
+            }
+        }
+    }
+
+    private func checkDirectSMBPlaybackProgress() {
+        guard canRecoverDirectSMBPlayback,
+              ProcessInfo.processInfo.systemUptime - lastPlaybackProgressAt
+                >= DirectSMBPlaybackStallPolicy.stallTimeout else { return }
+        recoverDirectSMBPlayback(reason: "time_stalled")
+    }
+
+    private func recoverDirectSMBPlayback(reason: String) {
+        guard directSMBStallRecoveryCount < DirectSMBPlaybackStallPolicy.recoveryLimit,
+              let url = buildSMBURL() else {
+            stopDirectSMBPlaybackWatchdog()
+            isBuffering = false
+            errorMessage = "読み込みが止まりました"
+            return
+        }
+
+        directSMBStallRecoveryCount += 1
+        lastPlaybackProgressAt = ProcessInfo.processInfo.systemUptime
+        let positionSeconds = currentPositionSeconds
+        MediaDiagnostics.playback(
+            "event=playback_stall_recovery mediaID=\(mediaID) playerID=\(playerID) positionSeconds=\(positionSeconds) attempt=\(directSMBStallRecoveryCount) reason=\(reason)"
+        )
+        reattachDirectSMBMedia(url: url, startPositionSeconds: positionSeconds)
     }
 
     private func prepareSMBStreamMedia(startPositionSeconds: Double) async {
@@ -2193,11 +2269,21 @@ extension VideoPlayerViewModel: VLCMediaPlayerDelegate {
 #if !targetEnvironment(simulator)
             prepareScrubOverlayIfNeeded()
             scheduleDirectSMBStartupTimelineWatchdog(delaySeconds: 3)
+            startDirectSMBPlaybackWatchdog()
 #endif
         }
 
         // 終端に達したら停止の意図に揃え、再生ボタンの次の操作で再生させる。
-        if state == .ended { vlcIntendsToPlay = false }
+        if state == .ended {
+#if !targetEnvironment(simulator)
+            if canRecoverDirectSMBPlayback, durationSeconds > 0,
+               currentPositionSeconds < durationSeconds - DirectSMBPlaybackStallPolicy.endTolerance {
+                recoverDirectSMBPlayback(reason: "early_end")
+                return
+            }
+#endif
+            vlcIntendsToPlay = false
+        }
 
         // opening 中に無視された一時停止要求を、再生開始時に再適用する。
         if state == .playing, !vlcIntendsToPlay, !isInteractiveSeeking, !isVLCDeferredPausePending {
@@ -2259,6 +2345,12 @@ extension VideoPlayerViewModel: VLCMediaPlayerDelegate {
         let ms = player.time.intValue
         let previousMs = lastObservedPlaybackTimeMs
         lastObservedPlaybackTimeMs = ms
+        let now = ProcessInfo.processInfo.systemUptime
+        // 付け直し後の最初の通知を基準に、時刻が変わってから連続回数を戻す。
+        if let previousMs, ms != previousMs {
+            lastPlaybackProgressAt = now
+            directSMBStallRecoveryCount = 0
+        }
         currentPositionSeconds = Double(ms) / 1000.0
         scrubOverlayState.observeVLC(seconds: currentPositionSeconds)
         finishScrubOverlayIfIdle()
@@ -2286,6 +2378,7 @@ extension VideoPlayerViewModel: VLCMediaPlayerDelegate {
         }
 
         if ms > 0 || durationSeconds > 0 {
+            if !hasObservedPlayableTimeline { lastPlaybackProgressAt = now }
             hasObservedPlayableTimeline = true
             startupTimelineWatchdogTask?.cancel()
             startupTimelineWatchdogTask = nil

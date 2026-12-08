@@ -577,6 +577,8 @@ private struct MediaViewerSeekBar: View {
     let progress: Double
     let onChanged: (Double) -> Void
     let onEnded: () -> Void
+    @GestureState private var isDragging = false
+    @State private var needsDragEnd = false
 
     var body: some View {
         GeometryReader { geo in
@@ -597,16 +599,28 @@ private struct MediaViewerSeekBar: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isDragging) { _, isDragging, _ in
+                        isDragging = true
+                    }
                     .onChanged { value in
+                        needsDragEnd = true
                         let ratio = min(max(value.location.x / max(geo.size.width, 1), 0), 1)
                         onChanged(ratio)
                     }
-                    .onEnded { _ in
-                        onEnded()
-                    }
+                    .onEnded { _ in finishDrag() }
             )
         }
         .frame(height: 20)
+        .onChange(of: isDragging) { _, isDragging in
+            if !isDragging { finishDrag() }
+        }
+        .onDisappear(perform: finishDrag)
+    }
+
+    private func finishDrag() {
+        guard needsDragEnd else { return }
+        needsDragEnd = false
+        onEnded()
     }
 }
 
