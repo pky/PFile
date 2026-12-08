@@ -46,6 +46,12 @@ private enum DirectSMBPlaybackStallPolicy {
     static let endTolerance: TimeInterval = 5
 }
 
+private enum DirectSMBRecoveryProgress {
+    case starting(floorMs: Double)
+    case seeking(targetMs: Int32, deadline: TimeInterval)
+    case playing(baselineMs: Double)
+}
+
 enum VideoPlaybackRoute: String, Hashable {
     case directSMB = "direct_smb"
     case httpProxy = "http_proxy"
@@ -199,7 +205,7 @@ final class VideoPlayerViewModel: NSObject {
     private var directSMBPlaybackWatchdogTask: Task<Void, Never>?
     private var lastPlaybackProgressAt: TimeInterval = 0
     private var directSMBStallRecoveryCount = 0
-    private var directSMBRecoveryFirstTimeMs: Int32?
+    private var directSMBRecoveryProgress = DirectSMBRecoveryProgress.starting(floorMs: 0)
     private var currentStartupStartPositionSeconds: Double = 0
     private var directSMBStartupRetryCount = 0
     private var isInteractiveSeeking = false
@@ -398,7 +404,7 @@ final class VideoPlayerViewModel: NSObject {
 #endif
         let newMs = Int32(max(0, currentPositionSeconds + seconds) * 1000)
         lastPlaybackProgressAt = ProcessInfo.processInfo.systemUptime
-        player.time = VLCTime(int: newMs)
+        setVLCSeekTime(newMs)
     }
 
     func seek(to seconds: Double) {
@@ -415,7 +421,16 @@ final class VideoPlayerViewModel: NSObject {
             pendingVLCSeekSeconds = target
             return
         }
-        let ms = Int32(target * 1000)
+        setVLCSeekTime(Int32(target * 1000))
+    }
+
+    private func setVLCSeekTime(_ ms: Int32) {
+        if startupPlaybackPath == .directSMB, directSMBStallRecoveryCount > 0 {
+            directSMBRecoveryProgress = .seeking(
+                targetMs: ms,
+                deadline: ProcessInfo.processInfo.systemUptime + VLCSeekCompletionPolicy.timeoutSeconds
+            )
+        }
         player.time = VLCTime(int: ms)
     }
 
@@ -1822,7 +1837,7 @@ final class VideoPlayerViewModel: NSObject {
         hasObservedPlayableTimeline = directSMBStallRecoveryCount > 0
         didLogStartupBufferingBeforeTimeline = false
         lastObservedPlaybackTimeMs = nil
-        directSMBRecoveryFirstTimeMs = nil
+        directSMBRecoveryProgress = .starting(floorMs: startPositionSeconds.rounded(.towardZero) * 1_000)
         startupPlaybackPath = .directSMB
 
         streamingServer?.stop()
@@ -2186,7 +2201,7 @@ final class VideoPlayerViewModel: NSObject {
         currentStartupStartPositionSeconds = 0
         directSMBStartupRetryCount = 0
         directSMBStallRecoveryCount = 0
-        directSMBRecoveryFirstTimeMs = nil
+        directSMBRecoveryProgress = .starting(floorMs: 0)
         isInteractiveSeeking = false
         isDrawableReady = false
         stopScrubPreview()
@@ -2356,13 +2371,21 @@ extension VideoPlayerViewModel: VLCMediaPlayerDelegate {
             lastPlaybackProgressAt = now
         }
         if startupPlaybackPath == .directSMB, directSMBStallRecoveryCount > 0 {
-            let firstTimeMs = directSMBRecoveryFirstTimeMs ?? ms
-            directSMBRecoveryFirstTimeMs = firstTimeMs
-            // 開始位置への移動を再生の進行に数えない。
-            let startTimeMs = currentStartupStartPositionSeconds.rounded(.towardZero) * 1_000
-            let baselineMs = max(Double(firstTimeMs), startTimeMs)
-            if Double(ms) - baselineMs >= DirectSMBPlaybackStallPolicy.recoveredPlaybackAdvanceMs {
-                directSMBStallRecoveryCount = 0
+            switch directSMBRecoveryProgress {
+            case .starting(let floorMs):
+                directSMBRecoveryProgress = .playing(baselineMs: max(Double(ms), floorMs))
+            case .seeking(let targetMs, let deadline):
+                // シーク前の時刻通知が届くため、目標値のエコーを待つ。
+                if VLCSeekCompletionPolicy.isEcho(target: Double(targetMs) / 1_000, observed: Double(ms) / 1_000) {
+                    directSMBRecoveryProgress = .playing(baselineMs: Double(targetMs))
+                } else if now >= deadline {
+                    directSMBRecoveryProgress = .playing(baselineMs: Double(ms))
+                }
+            case .playing(let baselineMs):
+                if !isVLCScrubPlaybackActive,
+                   Double(ms) - baselineMs >= DirectSMBPlaybackStallPolicy.recoveredPlaybackAdvanceMs {
+                    directSMBStallRecoveryCount = 0
+                }
             }
         }
         currentPositionSeconds = Double(ms) / 1000.0
