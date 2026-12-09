@@ -73,8 +73,8 @@ struct DeletionCandidatesViewModelTests {
         case listFailure
     }
 
-    @Test("削除後に消えたことを確認できない候補は失敗として残す", arguments: VerificationFailure.allCases)
-    func unverifiedDeletion_keepsCandidate(failure: VerificationFailure) async throws {
+    @Test("削除後に消えたことを確認できなくても候補から外し、確認できなかった旨を表示する", arguments: VerificationFailure.allCases)
+    func unconfirmedDeletion_removesCandidate(failure: VerificationFailure) async throws {
         let fixture = await makeFixture(paths: [firstPath])
         let repository = fixture.fileRepository
         let remainingItem = makeItem(at: firstPath, size: fileSize + 1)
@@ -92,15 +92,15 @@ struct DeletionCandidatesViewModelTests {
 
         #expect(repository.deletedPaths == [firstPath])
         #expect(repository.listedPaths == [parentPath, parentPath])
-        #expect(fixture.viewModel.candidates.map(\.path) == [firstPath])
-        #expect(fixture.viewModel.failedPaths == [firstPath])
-        #expect(fixture.viewModel.errorMessage?.contains("1件") == true)
+        #expect(fixture.viewModel.candidates.isEmpty)
+        #expect(fixture.viewModel.failedPaths.isEmpty)
+        #expect(fixture.viewModel.errorMessage?.contains("1件は削除を実行しましたが") == true)
         #expect(fixture.viewModel.resultMessage == nil)
         let remaining = try await fixture.candidateRepository.fetch(connectionId: fixture.connectionId)
-        #expect(remaining.map(\.path) == [firstPath])
+        #expect(remaining.isEmpty)
     }
 
-    @Test("消えた候補の件数と保存時の合計サイズを表示し、サイズが不明な候補も件数に含める")
+    @Test("消えた候補の件数と削除前の一覧から得た合計サイズを表示する")
     func verifiedDeletion_reportsCountAndSize() async throws {
         let fixture = await makeFixture(paths: [firstPath, secondPath])
         let unknownSizeItem = DirectoryItem(
@@ -122,7 +122,7 @@ struct DeletionCandidatesViewModelTests {
         fixture.viewModel.requestDeletion()
         await fixture.viewModel.confirmDeletion()
 
-        let size = ByteCountFormatter.string(fromByteCount: 2 * fileSize, countStyle: .file)
+        let size = ByteCountFormatter.string(fromByteCount: 3 * fileSize, countStyle: .file)
         #expect(fixture.viewModel.resultMessage?.contains("3件をNASから削除しました") == true)
         #expect(fixture.viewModel.resultMessage?.contains(size) == true)
         #expect(fixture.viewModel.candidates.isEmpty)
@@ -159,9 +159,32 @@ struct DeletionCandidatesViewModelTests {
         await fixture.viewModel.confirmDeletion()
 
         let size = ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+        #expect(repository.deletedPaths == [firstPath, secondPath])
         #expect(fixture.viewModel.resultMessage?.contains("1件をNASから削除しました") == true)
         #expect(fixture.viewModel.resultMessage?.contains(size) == true)
-        #expect(fixture.viewModel.errorMessage?.contains("1件") == true)
+        #expect(fixture.viewModel.errorMessage?.contains("1件は削除を実行しましたが") == true)
+        #expect(fixture.viewModel.candidates.isEmpty)
+    }
+
+    @Test("削除後に同名同サイズのファイルが現れても、次の確認で削除しない")
+    func unconfirmedDeletion_doesNotDeleteReplacementOnRetry() async {
+        let fixture = await makeFixture(paths: [firstPath])
+        let repository = fixture.fileRepository
+        let replacement = makeItem(at: firstPath, size: fileSize, fileId: nil)
+        repository.afterDelete = { [weak repository] _ in
+            repository?.directoryItemsByPath[parentPath] = [replacement]
+            repository?.afterDelete = nil
+        }
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(fixture.viewModel.candidates.isEmpty)
+        fixture.viewModel.requestDeletion()
+        #expect(!fixture.viewModel.isConfirmingDeletion)
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(repository.deletedRawNames == [replacement.name])
     }
 
     @Test("次の削除がすべてサイズの照合で止まったら前回の削除結果を消す")
@@ -529,6 +552,7 @@ struct DeletionCandidatesViewModelTests {
         fixture.viewModel.requestDeletion()
         await fixture.viewModel.confirmDeletion()
 
+        #expect(!fixture.fileRepository.listedPaths.contains(mismatchedParentPath))
         #expect(fixture.fileRepository.deletedPaths == [firstPath])
         #expect(fixture.viewModel.candidates.map(\.path) == [mismatchedItem.path])
         #expect(fixture.viewModel.failedPaths == [mismatchedItem.path])

@@ -77,7 +77,28 @@ struct FileBrowserSelectionDeletionTests {
         #expect(repository.deletedPaths == [first.path, second.path])
         #expect(vm.selectionDeletionResultMessage?.contains("1件をNASから削除しました") == true)
         #expect(vm.selectionDeletionResultMessage?.contains(size) == true)
-        #expect(vm.selectionDeletionErrorMessage?.contains("1件") == true)
+        #expect(vm.selectionDeletionErrorMessage?.contains("1件は削除を実行しましたが") == true)
+        #expect(vm.selectedPaths.isEmpty)
+    }
+
+    @Test("削除後も一覧に残る動画は選択から外し、確認できなかった旨を表示する")
+    func unconfirmedSelectionDeletion_removesSelectionWhenItemRemains() async {
+        let item = first
+        let fixture = await makeFixture(selecting: [item])
+        let vm = fixture.viewModel
+        let repository = fixture.deletionRepository
+        repository.afterDelete = { [weak repository] _ in
+            repository?.items.append(item)
+        }
+
+        vm.requestSelectionDeletion()
+        await vm.confirmSelectionDeletion(using: repository)
+
+        #expect(repository.deletedPaths == [item.path])
+        #expect(vm.items.contains { $0.path == item.path })
+        #expect(vm.selectionDeletionResultMessage == nil)
+        #expect(vm.selectionDeletionErrorMessage?.contains("1件は削除を実行しましたが") == true)
+        #expect(vm.selectedPaths.isEmpty)
     }
 
     @Test("選択した動画がすべてサイズの照合で止まったら前回の削除結果を消す")
