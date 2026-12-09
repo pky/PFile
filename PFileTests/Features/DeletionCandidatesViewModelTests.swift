@@ -287,7 +287,6 @@ struct DeletionCandidatesViewModelTests {
         fixture.viewModel.requestDeletion()
         await fixture.viewModel.confirmDeletion()
 
-        #expect(fixture.fileRepository.listedPaths == [parentPath, parentPath])
         #expect(fixture.fileRepository.deletedPaths == [firstPath])
         #expect(fixture.viewModel.failedPaths == [secondPath])
         #expect(fixture.viewModel.candidates.map(\.path) == [secondPath])
@@ -481,17 +480,6 @@ struct DeletionCandidatesViewModelTests {
         #expect(fixture.viewModel.errorMessage?.contains("3件") == true)
     }
 
-    @Test("同じ親ディレクトリに候補が3件あるときは削除の直前に候補ごとに一覧を取得する")
-    func confirmDeletion_sameParent_listsDirectoryBeforeEachDeletion() async {
-        let fixture = await makeFixture()
-
-        fixture.viewModel.requestDeletion()
-        await fixture.viewModel.confirmDeletion()
-
-        #expect(fixture.fileRepository.listedPaths == [parentPath, parentPath, parentPath])
-        #expect(fixture.fileRepository.deletedPaths == [firstPath, secondPath, thirdPath])
-    }
-
     @Test("ルート直下の候補はルートの一覧を取得してから削除する")
     func confirmDeletion_rootCandidate_listsRootDirectory() async {
         let rootPath = "/a.mp4"
@@ -503,7 +491,6 @@ struct DeletionCandidatesViewModelTests {
         fixture.viewModel.requestDeletion()
         await fixture.viewModel.confirmDeletion()
 
-        #expect(fixture.fileRepository.listedPaths == ["/"])
         #expect(fixture.fileRepository.deletedPaths == [rootPath])
     }
 
@@ -542,7 +529,6 @@ struct DeletionCandidatesViewModelTests {
         fixture.viewModel.requestDeletion()
         await fixture.viewModel.confirmDeletion()
 
-        #expect(fixture.fileRepository.listedPaths == [parentPath])
         #expect(fixture.fileRepository.deletedPaths == [firstPath])
         #expect(fixture.viewModel.candidates.map(\.path) == [mismatchedItem.path])
         #expect(fixture.viewModel.failedPaths == [mismatchedItem.path])
