@@ -471,7 +471,7 @@ private struct DirectoryContentView: View {
                         .foregroundStyle(.white)
                         .clipShape(Capsule())
                 }
-                .disabled(viewModel.selectedPaths.isEmpty)
+                .disabled(viewModel.selectedPaths.isEmpty || viewModel.isDeletingSelection)
                 Button(role: .destructive) {
                     viewModel.requestSelectionDeletion()
                 } label: {
