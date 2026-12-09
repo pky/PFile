@@ -110,7 +110,8 @@ struct FileBrowserView: View {
 
 private struct DirectoryContentView: View {
 
-    private struct DeletionSession {
+    private struct DeletionSession: Identifiable {
+        let id = UUID()
         let clientManager: SMBClientManager
         let locationKey: String?
         let fileRepository: any FileRepository
@@ -129,7 +130,6 @@ private struct DirectoryContentView: View {
     @State private var selectedRoute: MediaViewerRoute?
     @State private var showAddToListSheet = false
     @State private var showSearchSheet = false
-    @State private var showDeletionCandidates = false
     @State private var deletionSession: DeletionSession?
     @State private var thumbnailChoiceItem: DirectoryItem?
     @State private var orientationContextID = UUID()
@@ -226,11 +226,7 @@ private struct DirectoryContentView: View {
                 .environment(\.appEnvironment, appEnvironment)
             }
         }
-        .sheet(isPresented: $showDeletionCandidates, onDismiss: {
-            guard let deletionSession else { return }
-            deletionSession.clientManager.disconnectAll()
-            self.deletionSession = nil
-
+        .sheet(item: $deletionSession, onDismiss: {
             let currentPath = navigationPath.last ?? connection.startPath
             let paths = [currentPath, connection.startPath] + navigationPath
             let viewModels = paths.compactMap { cachedViewModels[$0] }
@@ -240,14 +236,15 @@ private struct DirectoryContentView: View {
                     await cachedViewModel.loadDirectory()
                 }
             }
-        }) {
-            if let deletionSession {
-                DeletionCandidatesView(
-                    connectionId: connection.id,
-                    locationKey: deletionSession.locationKey,
-                    candidateRepository: appEnvironment.deletionCandidateRepository,
-                    fileRepository: deletionSession.fileRepository
-                )
+        }) { session in
+            DeletionCandidatesView(
+                connectionId: connection.id,
+                locationKey: session.locationKey,
+                candidateRepository: appEnvironment.deletionCandidateRepository,
+                fileRepository: session.fileRepository
+            )
+            .onDisappear {
+                session.clientManager.disconnectAll()
             }
         }
         .sheet(item: $thumbnailChoiceItem) { item in
@@ -344,7 +341,6 @@ private struct DirectoryContentView: View {
                     deletionSession = makeDeletionSession(
                         fallbackFileRepository: viewModel.listRegistrationFileRepository
                     )
-                    showDeletionCandidates = true
                 } label: {
                     Image(systemName: "trash")
                 }
