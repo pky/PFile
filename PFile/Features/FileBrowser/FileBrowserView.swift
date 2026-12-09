@@ -138,6 +138,37 @@ private struct DirectoryContentView: View {
         Group {
             if let viewModel {
                 fileContent(viewModel: viewModel)
+                    .alert("NASから削除", isPresented: Binding(
+                        get: { viewModel.isConfirmingSelectionDeletion },
+                        set: { _ in }
+                    )) {
+                        Button("削除", role: .destructive) {
+                            Task {
+                                let session = makeDeletionSession(
+                                    fallbackFileRepository: viewModel.listRegistrationFileRepository
+                                )
+                                defer { session.clientManager.disconnectAll() }
+                                await viewModel.confirmSelectionDeletion(
+                                    using: session.locationKey == nil ? nil : session.fileRepository
+                                )
+                            }
+                        }
+                        Button("キャンセル", role: .cancel) {
+                            viewModel.cancelSelectionDeletion()
+                        }
+                    } message: {
+                        Text("\(viewModel.deletableSelectedItems.count)件のファイルをNASから完全に削除します。この操作は取り消せません。")
+                    }
+                    .alert("削除できなかったファイルがあります", isPresented: Binding(
+                        get: { viewModel.selectionDeletionErrorMessage != nil },
+                        set: { _ in }
+                    )) {
+                        Button("OK") {
+                            viewModel.selectionDeletionErrorMessage = nil
+                        }
+                    } message: {
+                        Text(viewModel.selectionDeletionErrorMessage ?? "")
+                    }
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -315,6 +346,7 @@ private struct DirectoryContentView: View {
                 Button("完了") {
                     viewModel.toggleSelectMode()
                 }
+                .disabled(viewModel.isDeletingSelection)
             }
         } else {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -422,20 +454,32 @@ private struct DirectoryContentView: View {
 
     @ViewBuilder
     private func selectModeBottomBar(viewModel: FileBrowserViewModel) -> some View {
-        HStack {
-            Spacer()
-            Button {
-                showAddToListSheet = true
-            } label: {
-                Label("リストに追加", systemImage: "plus.rectangle.on.rectangle")
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(Color.accentColor)
-                    .foregroundStyle(.white)
-                    .clipShape(Capsule())
+        let deletionCount = viewModel.deletableSelectedItems.count
+        VStack(spacing: 8) {
+            if viewModel.isDeletingSelection {
+                ProgressView("削除中")
             }
-            .disabled(viewModel.selectedPaths.isEmpty)
-            Spacer()
+            HStack {
+                Spacer()
+                Button {
+                    showAddToListSheet = true
+                } label: {
+                    Label("リストに追加", systemImage: "plus.rectangle.on.rectangle")
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .background(Color.accentColor)
+                        .foregroundStyle(.white)
+                        .clipShape(Capsule())
+                }
+                .disabled(viewModel.selectedPaths.isEmpty)
+                Button(role: .destructive) {
+                    viewModel.requestSelectionDeletion()
+                } label: {
+                    Label("削除（\(deletionCount)件）", systemImage: "trash")
+                }
+                .disabled(deletionCount == 0 || viewModel.isDeletingSelection)
+                Spacer()
+            }
         }
         .padding(.vertical, 8)
         .background(.bar)

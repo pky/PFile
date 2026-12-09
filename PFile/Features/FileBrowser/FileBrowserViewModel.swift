@@ -26,6 +26,9 @@ final class FileBrowserViewModel {
     // MARK: - 複数選択
     var isSelectMode = false
     var selectedPaths: Set<String> = []
+    var isConfirmingSelectionDeletion = false
+    private(set) var isDeletingSelection = false
+    var selectionDeletionErrorMessage: String?
 
     // MARK: - フィルター
     var showUnregisteredOnly = false {
@@ -373,6 +376,49 @@ final class FileBrowserViewModel {
 
     var selectedItems: [DirectoryItem] {
         items.filter { selectedPaths.contains($0.path) }
+    }
+
+    var deletableSelectedItems: [DirectoryItem] {
+        selectedItems.filter { !$0.isDirectory }
+    }
+
+    func requestSelectionDeletion() {
+        guard !deletableSelectedItems.isEmpty, !isDeletingSelection else { return }
+        isConfirmingSelectionDeletion = true
+    }
+
+    func cancelSelectionDeletion() {
+        isConfirmingSelectionDeletion = false
+    }
+
+    func confirmSelectionDeletion(using deletionRepository: (any FileRepository)?) async {
+        guard isConfirmingSelectionDeletion, !isDeletingSelection else { return }
+        isConfirmingSelectionDeletion = false
+        isDeletingSelection = true
+        defer { isDeletingSelection = false }
+
+        let deletionTargets = deletableSelectedItems.map(RemoteFileDeletionTarget.init(item:))
+        var failureCount = 0
+        var firstFailureReason: String?
+
+        if let deletionRepository {
+            let deleter = RemoteFileDeleter(fileRepository: deletionRepository)
+            for target in deletionTargets {
+                do {
+                    try await deleter.delete(target)
+                    selectedPaths.remove(target.path)
+                } catch {
+                    failureCount += 1
+                    firstFailureReason = firstFailureReason ?? error.localizedDescription
+                }
+            }
+        } else if !deletionTargets.isEmpty {
+            failureCount = deletionTargets.count
+            firstFailureReason = "接続先を確認できないため削除できません。"
+        }
+
+        await loadDirectory()
+        selectionDeletionErrorMessage = firstFailureReason.map { "\(failureCount)件を削除できませんでした。\($0)" }
     }
 
     // MARK: - フィルター

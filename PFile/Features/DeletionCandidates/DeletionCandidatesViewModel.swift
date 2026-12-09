@@ -13,7 +13,7 @@ final class DeletionCandidatesViewModel {
     private let connectionId: UUID
     private let locationKey: String?
     private let candidateRepository: any DeletionCandidateRepository
-    private let fileRepository: any FileRepository
+    private let remoteFileDeleter: RemoteFileDeleter
     private var isUnmarking = false
 
     init(
@@ -25,7 +25,7 @@ final class DeletionCandidatesViewModel {
         self.connectionId = connectionId
         self.locationKey = locationKey
         self.candidateRepository = candidateRepository
-        self.fileRepository = fileRepository
+        self.remoteFileDeleter = RemoteFileDeleter(fileRepository: fileRepository)
     }
 
     func load() async {
@@ -66,30 +66,33 @@ final class DeletionCandidatesViewModel {
         isDeleting = true
         defer { isDeleting = false }
 
-        let deletionTargets = candidates.map { ($0.path, $0.name, $0.fileSize, $0.fileId, $0.locationKey) }
+        let deletionTargets = candidates.map { candidate in
+            let target = RemoteFileDeletionTarget(
+                path: candidate.path,
+                name: candidate.name,
+                fileSize: candidate.fileSize,
+                fileId: candidate.fileId
+            )
+            return (target, candidate.locationKey)
+        }
         failedPaths = []
         errorMessage = nil
         var deletionFailureCount = 0
         var deletionFailureReason: String?
         var candidateRemovalFailureCount = 0
 
-        for (path, name, fileSize, fileId, markedLocationKey) in deletionTargets {
+        for (target, markedLocationKey) in deletionTargets {
+            let path = target.path
             do {
                 guard let locationKey, markedLocationKey == locationKey else {
                     throw DeletionCheckError.locationMismatch
                 }
-                try Task.checkCancellation()
-                let parent = (path as NSString).deletingLastPathComponent
-                let parentPath = parent.isEmpty ? "/" : parent
-                let items = try await fileRepository.listDirectory(at: parentPath)
-                try validateDeletion(at: path, name: name, fileSize: fileSize, fileId: fileId, items: items)
-                try Task.checkCancellation()
-                try await fileRepository.deleteFile(inDirectory: parentPath, rawName: name)
+                try await remoteFileDeleter.delete(target)
             } catch {
                 failedPaths.insert(path)
                 deletionFailureCount += 1
                 if deletionFailureReason == nil || (error as? DeletionCheckError) == .locationMismatch {
-                    deletionFailureReason = error.localizedDescription
+                    deletionFailureReason = deletionFailureMessage(for: error)
                 }
                 continue
             }
@@ -116,52 +119,20 @@ final class DeletionCandidatesViewModel {
         errorMessage = messages.isEmpty ? nil : messages.joined(separator: "\n")
     }
 
-    private func validateDeletion(
-        at path: String,
-        name: String,
-        fileSize: Int64?,
-        fileId: UInt64?,
-        items: [DirectoryItem]
-    ) throws {
-        guard !name.isEmpty else { throw DeletionCheckError.emptyName }
-        let normalizedName = name.precomposedStringWithCanonicalMapping
-        let matchingItems = items.filter {
-            $0.name.precomposedStringWithCanonicalMapping == normalizedName
-        }
-        guard matchingItems.count <= 1 else { throw DeletionCheckError.ambiguousName }
-        guard let item = matchingItems.first,
-              item.name.unicodeScalars.elementsEqual(name.unicodeScalars),
-              item.path.unicodeScalars.elementsEqual(path.unicodeScalars) else {
-            throw DeletionCheckError.missingItem
-        }
-        if let fileId, fileId != 0, let currentFileId = item.fileId, currentFileId != 0, fileId != currentFileId {
-            throw DeletionCheckError.fileIdMismatch
-        }
-        guard !item.isDirectory else { throw DeletionCheckError.directory }
-        if let fileSize, let currentSize = item.size, fileSize != currentSize {
-            throw DeletionCheckError.sizeMismatch
+    private func deletionFailureMessage(for error: any Error) -> String {
+        switch error as? RemoteFileDeletionError {
+        case .emptyName: "印を付けたときの名前がないため削除できません。印を付け直してください。"
+        case .fileIdMismatch: "印を付けたときとファイルが変わっています。"
+        case .sizeMismatch: "候補に追加したときとファイルサイズが異なります。"
+        default: error.localizedDescription
         }
     }
 
     private enum DeletionCheckError: LocalizedError {
         case locationMismatch
-        case emptyName
-        case ambiguousName
-        case missingItem
-        case fileIdMismatch
-        case directory
-        case sizeMismatch
 
         var errorDescription: String? {
-            switch self {
-            case .locationMismatch: "印を付けたときと接続先が変わっています。"
-            case .emptyName: "印を付けたときの名前がないため削除できません。印を付け直してください。"
-            case .ambiguousName: "正規化すると同じ名前のファイルが複数あるため削除できません。"
-            case .missingItem: "親ディレクトリの一覧に対象のファイルがありません。"
-            case .fileIdMismatch: "印を付けたときとファイルが変わっています。"
-            case .directory: "対象がディレクトリに変わっています。"
-            case .sizeMismatch: "候補に追加したときとファイルサイズが異なります。"
-            }
+            "印を付けたときと接続先が変わっています。"
         }
     }
 
