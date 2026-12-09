@@ -160,7 +160,7 @@ private struct DirectoryContentView: View {
                         Text("\(viewModel.deletableSelectedItems.count)件のファイルをNASから完全に削除します。この操作は取り消せません。")
                     }
                     .alert(
-                        viewModel.selectionDeletionErrorMessage == nil ? "削除しました" : "削除できなかったファイルがあります",
+                        viewModel.selectionDeletionErrorMessage == nil ? "削除しました" : "削除の結果を確認してください",
                         isPresented: Binding(
                             get: {
                                 viewModel.selectionDeletionResultMessage != nil || viewModel.selectionDeletionErrorMessage != nil

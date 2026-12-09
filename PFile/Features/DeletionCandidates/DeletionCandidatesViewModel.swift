@@ -83,15 +83,17 @@ final class DeletionCandidatesViewModel {
         var totalBytes: Int64 = 0
         var deletionFailureCount = 0
         var deletionFailureReason: String?
+        var unconfirmedCount = 0
         var candidateRemovalFailureCount = 0
 
         for (target, markedLocationKey) in deletionTargets {
             let path = target.path
+            let outcome: RemoteFileDeletionOutcome
             do {
                 guard let locationKey, markedLocationKey == locationKey else {
                     throw DeletionCheckError.locationMismatch
                 }
-                try await remoteFileDeleter.delete(target)
+                outcome = try await remoteFileDeleter.delete(target)
             } catch {
                 failedPaths.insert(path)
                 deletionFailureCount += 1
@@ -101,8 +103,12 @@ final class DeletionCandidatesViewModel {
                 continue
             }
 
-            deletedCount += 1
-            totalBytes += target.fileSize ?? 0
+            if outcome.isConfirmedGone {
+                deletedCount += 1
+                totalBytes += outcome.deletedBytes
+            } else {
+                unconfirmedCount += 1
+            }
             do {
                 try await removeCandidate(at: path)
             } catch {
@@ -115,6 +121,9 @@ final class DeletionCandidatesViewModel {
         var messages: [String] = []
         if let deletionFailureReason {
             messages.append("\(deletionFailureCount)件を削除できませんでした。\(deletionFailureReason)")
+        }
+        if let unconfirmedMessage = RemoteFileDeletionSummary.unconfirmedMessage(count: unconfirmedCount) {
+            messages.append(unconfirmedMessage)
         }
         if candidateRemovalFailureCount > 0 {
             messages.append("\(candidateRemovalFailureCount)件はNASから削除しましたが、候補から外せませんでした。")
