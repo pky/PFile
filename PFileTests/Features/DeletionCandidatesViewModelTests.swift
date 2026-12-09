@@ -68,6 +68,122 @@ struct DeletionCandidatesViewModelTests {
         #expect(remaining.map(\.path) == [secondPath])
     }
 
+    enum VerificationFailure: CaseIterable, Sendable {
+        case stillPresent
+        case listFailure
+    }
+
+    @Test("削除後に消えたことを確認できない候補は失敗として残す", arguments: VerificationFailure.allCases)
+    func unverifiedDeletion_keepsCandidate(failure: VerificationFailure) async throws {
+        let fixture = await makeFixture(paths: [firstPath])
+        let repository = fixture.fileRepository
+        let remainingItem = makeItem(at: firstPath, size: fileSize + 1)
+        repository.afterDelete = { [weak repository] _ in
+            switch failure {
+            case .stillPresent:
+                repository?.directoryItemsByPath[parentPath] = [remainingItem]
+            case .listFailure:
+                repository?.failingListPaths.insert(parentPath)
+            }
+        }
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(repository.deletedPaths == [firstPath])
+        #expect(repository.listedPaths == [parentPath, parentPath])
+        #expect(fixture.viewModel.candidates.map(\.path) == [firstPath])
+        #expect(fixture.viewModel.failedPaths == [firstPath])
+        #expect(fixture.viewModel.errorMessage?.contains("1件") == true)
+        #expect(fixture.viewModel.resultMessage == nil)
+        let remaining = try await fixture.candidateRepository.fetch(connectionId: fixture.connectionId)
+        #expect(remaining.map(\.path) == [firstPath])
+    }
+
+    @Test("消えた候補の件数と保存時の合計サイズを表示し、サイズが不明な候補も件数に含める")
+    func verifiedDeletion_reportsCountAndSize() async throws {
+        let fixture = await makeFixture(paths: [firstPath, secondPath])
+        let unknownSizeItem = DirectoryItem(
+            name: "third.mp4",
+            path: thirdPath,
+            itemType: .video,
+            size: nil,
+            modifiedAt: nil,
+            createdAt: nil
+        )
+        try await fixture.candidateRepository.add(
+            connectionId: fixture.connectionId,
+            locationKey: Self.locationKey,
+            item: unknownSizeItem
+        )
+        fixture.fileRepository.directoryItemsByPath[parentPath]?.append(makeItem(at: thirdPath))
+        await fixture.viewModel.load()
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        let size = ByteCountFormatter.string(fromByteCount: 2 * fileSize, countStyle: .file)
+        #expect(fixture.viewModel.resultMessage?.contains("3件をNASから削除しました") == true)
+        #expect(fixture.viewModel.resultMessage?.contains(size) == true)
+        #expect(fixture.viewModel.candidates.isEmpty)
+        #expect(fixture.viewModel.errorMessage == nil)
+    }
+
+    @Test("NAS から消えた候補は候補一覧から外せなくても削除結果に含める")
+    func verifiedDeletion_countsCandidateRemovalFailure() async {
+        let fixture = await makeFixture(paths: [firstPath])
+        fixture.fileRepository.afterDelete = { [candidateRepository = fixture.candidateRepository] _ in
+            candidateRepository.shouldThrow = true
+        }
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        let size = ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+        #expect(fixture.viewModel.resultMessage?.contains("1件をNASから削除しました") == true)
+        #expect(fixture.viewModel.resultMessage?.contains(size) == true)
+        #expect(fixture.viewModel.errorMessage?.contains("候補から外せませんでした") == true)
+    }
+
+    @Test("一部の候補が削除後も残っているときは、消えた候補だけを削除結果に含める")
+    func partialDeletion_reportsVerifiedCountAndSize() async {
+        let fixture = await makeFixture(paths: [firstPath, secondPath])
+        let repository = fixture.fileRepository
+        let remainingItem = makeItem(at: secondPath)
+        repository.afterDelete = { [weak repository] path in
+            guard path == secondPath else { return }
+            repository?.directoryItemsByPath[parentPath] = [remainingItem]
+        }
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        let size = ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+        #expect(fixture.viewModel.resultMessage?.contains("1件をNASから削除しました") == true)
+        #expect(fixture.viewModel.resultMessage?.contains(size) == true)
+        #expect(fixture.viewModel.errorMessage?.contains("1件") == true)
+    }
+
+    @Test("次の削除がすべてサイズの照合で止まったら前回の削除結果を消す")
+    func sizeMismatch_clearsPreviousDeletionResult() async throws {
+        let fixture = await makeFixture(paths: [firstPath, secondPath])
+        let repository = fixture.fileRepository
+        repository.directoryItemsByPath[parentPath] = [
+            makeItem(at: firstPath),
+            makeItem(at: secondPath, size: fileSize + 1),
+        ]
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+        try #require(fixture.viewModel.resultMessage != nil)
+
+        fixture.viewModel.requestDeletion()
+        await fixture.viewModel.confirmDeletion()
+
+        #expect(repository.deletedPaths == [firstPath])
+        #expect(fixture.viewModel.resultMessage == nil)
+    }
+
     @Test("削除を承認しても別の接続の候補とファイルは残る")
     func confirmDeletion_doesNotDeleteOtherConnectionsCandidates() async throws {
         let otherConnectionId = UUID()

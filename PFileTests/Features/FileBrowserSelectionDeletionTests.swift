@@ -44,6 +44,57 @@ struct FileBrowserSelectionDeletionTests {
         #expect(vm.selectionDeletionErrorMessage == nil)
     }
 
+    @Test("選択した動画がすべて消えたら削除した件数と合計サイズを表示する")
+    func selectionDeletion_reportsCountAndSize() async {
+        let fixture = await makeFixture(selecting: [first, second, folder])
+        let vm = fixture.viewModel
+
+        vm.requestSelectionDeletion()
+        await vm.confirmSelectionDeletion(using: fixture.deletionRepository)
+
+        let size = ByteCountFormatter.string(fromByteCount: (first.size ?? 0) + (second.size ?? 0), countStyle: .file)
+        #expect(vm.selectionDeletionResultMessage?.contains("2件をNASから削除しました") == true)
+        #expect(vm.selectionDeletionResultMessage?.contains(size) == true)
+    }
+
+    @Test("一部の動画を削除後に再確認できないときは、確認できた動画だけを削除結果に含める")
+    func partialSelectionDeletion_reportsVerifiedCountAndSize() async {
+        let fixture = await makeFixture(selecting: [first, second])
+        let vm = fixture.viewModel
+        let repository = fixture.deletionRepository
+        let removeFromBrowser = repository.afterDelete
+        repository.afterDelete = { [weak repository] path in
+            removeFromBrowser?(path)
+            if path == second.path {
+                repository?.failingListPaths.insert(parentPath)
+            }
+        }
+
+        vm.requestSelectionDeletion()
+        await vm.confirmSelectionDeletion(using: repository)
+
+        let size = ByteCountFormatter.string(fromByteCount: first.size ?? 0, countStyle: .file)
+        #expect(repository.deletedPaths == [first.path, second.path])
+        #expect(vm.selectionDeletionResultMessage?.contains("1件をNASから削除しました") == true)
+        #expect(vm.selectionDeletionResultMessage?.contains(size) == true)
+        #expect(vm.selectionDeletionErrorMessage?.contains("1件") == true)
+    }
+
+    @Test("選択した動画がすべてサイズの照合で止まったら前回の削除結果を消す")
+    func selectionDeletionSizeMismatch_clearsPreviousResult() async {
+        let fixture = await makeFixture(selecting: [first])
+        let vm = fixture.viewModel
+        let repository = fixture.deletionRepository
+        repository.items = [makeVideo(named: first.name, size: 2048, fileId: first.fileId), second, folder]
+        vm.selectionDeletionResultMessage = "前回の削除結果"
+
+        vm.requestSelectionDeletion()
+        await vm.confirmSelectionDeletion(using: repository)
+
+        #expect(repository.deletedPaths.isEmpty)
+        #expect(vm.selectionDeletionResultMessage == nil)
+    }
+
     @Test("確認を要求していない場合とキャンセル後は、承認しても削除しない", arguments: [false, true])
     func confirmSelectionDeletion_withoutActiveRequest_doesNotDelete(cancelsRequest: Bool) async {
         let fixture = await makeFixture(selecting: [first])
