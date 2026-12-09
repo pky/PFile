@@ -159,15 +159,23 @@ private struct DirectoryContentView: View {
                     } message: {
                         Text("\(viewModel.deletableSelectedItems.count)件のファイルをNASから完全に削除します。この操作は取り消せません。")
                     }
-                    .alert("削除できなかったファイルがあります", isPresented: Binding(
-                        get: { viewModel.selectionDeletionErrorMessage != nil },
-                        set: { _ in }
-                    )) {
+                    .alert(
+                        viewModel.selectionDeletionErrorMessage == nil ? "削除しました" : "削除できなかったファイルがあります",
+                        isPresented: Binding(
+                            get: {
+                                viewModel.selectionDeletionResultMessage != nil || viewModel.selectionDeletionErrorMessage != nil
+                            },
+                            set: { _ in }
+                        )
+                    ) {
                         Button("OK") {
                             viewModel.selectionDeletionErrorMessage = nil
+                            viewModel.selectionDeletionResultMessage = nil
                         }
                     } message: {
-                        Text(viewModel.selectionDeletionErrorMessage ?? "")
+                        Text([viewModel.selectionDeletionResultMessage, viewModel.selectionDeletionErrorMessage]
+                            .compactMap { $0 }
+                            .joined(separator: "\n"))
                     }
             } else {
                 ProgressView()

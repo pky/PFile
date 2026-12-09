@@ -15,6 +15,7 @@ extension RemoteFileDeletionTarget {
 
 enum RemoteFileDeletionError: LocalizedError, Equatable {
     case emptyName, ambiguousName, missingItem, fileIdMismatch, directory, sizeMismatch
+    case verificationFailed, stillPresent
 
     var errorDescription: String? {
         switch self {
@@ -24,7 +25,20 @@ enum RemoteFileDeletionError: LocalizedError, Equatable {
         case .fileIdMismatch: "一覧を読み込んだあとにファイルが変わっています。"
         case .directory: "対象がディレクトリに変わっています。"
         case .sizeMismatch: "一覧を読み込んだあとにファイルサイズが変わっています。"
+        case .verificationFailed: "削除後に一覧を読み直せず、消えたかを確かめられませんでした。"
+        case .stillPresent: "削除を実行しましたが、NASの一覧にまだ残っています。"
         }
+    }
+}
+
+enum RemoteFileDeletionSummary {
+    static func message(deletedCount: Int, totalBytes: Int64) -> String? {
+        guard deletedCount != 0 else { return nil }
+        if totalBytes > 0 {
+            let size = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+            return "\(deletedCount)件をNASから削除しました（合計 \(size)）。"
+        }
+        return "\(deletedCount)件をNASから削除しました。"
     }
 }
 
@@ -32,7 +46,7 @@ enum RemoteFileDeletionError: LocalizedError, Equatable {
 struct RemoteFileDeleter {
     let fileRepository: any FileRepository
 
-    /// 親ディレクトリを読み直して照合し、一致したときだけ削除する。
+    /// 親ディレクトリの一覧で対象を照合し、削除後に同じ一覧から消えたことを確かめる。
     func delete(_ target: RemoteFileDeletionTarget) async throws {
         try Task.checkCancellation()
         let parent = (target.path as NSString).deletingLastPathComponent
@@ -41,6 +55,16 @@ struct RemoteFileDeleter {
         try validateDeletion(target, items: items)
         try Task.checkCancellation()
         try await fileRepository.deleteFile(inDirectory: parentPath, rawName: target.name)
+
+        let remainingItems: [DirectoryItem]
+        do {
+            remainingItems = try await fileRepository.listDirectory(at: parentPath)
+        } catch {
+            throw RemoteFileDeletionError.verificationFailed
+        }
+        if remainingItems.contains(where: { $0.name.unicodeScalars.elementsEqual(target.name.unicodeScalars) }) {
+            throw RemoteFileDeletionError.stillPresent
+        }
     }
 
     private func validateDeletion(_ target: RemoteFileDeletionTarget, items: [DirectoryItem]) throws {

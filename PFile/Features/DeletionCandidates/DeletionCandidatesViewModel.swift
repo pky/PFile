@@ -8,6 +8,7 @@ final class DeletionCandidatesViewModel {
     private(set) var isDeleting = false
     var isConfirmingDeletion = false
     private(set) var errorMessage: String?
+    private(set) var resultMessage: String?
     private(set) var failedPaths: Set<String> = []
 
     private let connectionId: UUID
@@ -77,6 +78,9 @@ final class DeletionCandidatesViewModel {
         }
         failedPaths = []
         errorMessage = nil
+        resultMessage = nil
+        var deletedCount = 0
+        var totalBytes: Int64 = 0
         var deletionFailureCount = 0
         var deletionFailureReason: String?
         var candidateRemovalFailureCount = 0
@@ -97,6 +101,8 @@ final class DeletionCandidatesViewModel {
                 continue
             }
 
+            deletedCount += 1
+            totalBytes += target.fileSize ?? 0
             do {
                 try await removeCandidate(at: path)
             } catch {
@@ -117,6 +123,7 @@ final class DeletionCandidatesViewModel {
             messages.append(errorMessage)
         }
         errorMessage = messages.isEmpty ? nil : messages.joined(separator: "\n")
+        resultMessage = RemoteFileDeletionSummary.message(deletedCount: deletedCount, totalBytes: totalBytes)
     }
 
     private func deletionFailureMessage(for error: any Error) -> String {

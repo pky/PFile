@@ -29,6 +29,7 @@ final class FileBrowserViewModel {
     var isConfirmingSelectionDeletion = false
     private(set) var isDeletingSelection = false
     var selectionDeletionErrorMessage: String?
+    var selectionDeletionResultMessage: String?
 
     // MARK: - フィルター
     var showUnregisteredOnly = false {
@@ -396,8 +397,11 @@ final class FileBrowserViewModel {
         isConfirmingSelectionDeletion = false
         isDeletingSelection = true
         defer { isDeletingSelection = false }
+        selectionDeletionResultMessage = nil
 
         let deletionTargets = deletableSelectedItems.map(RemoteFileDeletionTarget.init(item:))
+        var deletedCount = 0
+        var totalBytes: Int64 = 0
         var failureCount = 0
         var firstFailureReason: String?
 
@@ -406,6 +410,8 @@ final class FileBrowserViewModel {
             for target in deletionTargets {
                 do {
                     try await deleter.delete(target)
+                    deletedCount += 1
+                    totalBytes += target.fileSize ?? 0
                     selectedPaths.remove(target.path)
                 } catch {
                     failureCount += 1
@@ -419,6 +425,7 @@ final class FileBrowserViewModel {
 
         await loadDirectory()
         selectionDeletionErrorMessage = firstFailureReason.map { "\(failureCount)件を削除できませんでした。\($0)" }
+        selectionDeletionResultMessage = RemoteFileDeletionSummary.message(deletedCount: deletedCount, totalBytes: totalBytes)
     }
 
     // MARK: - フィルター
