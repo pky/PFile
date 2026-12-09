@@ -60,6 +60,9 @@ final class MockFileRepository: FileRepository {
         if failingDeletePaths.contains(path) { throw TestError.mock }
         if let beforeDelete { await beforeDelete() }
         items.removeAll { $0.path == path }
+        for directoryPath in Array(directoryItemsByPath.keys) {
+            directoryItemsByPath[directoryPath]?.removeAll { $0.path == path }
+        }
     }
 
     func move(from sourcePath: String, to destinationPath: String) async throws {

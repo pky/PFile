@@ -29,6 +29,7 @@ final class FileBrowserViewModel {
     var isConfirmingSelectionDeletion = false
     private(set) var isDeletingSelection = false
     var selectionDeletionErrorMessage: String?
+    var selectionDeletionResultMessage: String?
 
     // MARK: - フィルター
     var showUnregisteredOnly = false {
@@ -396,17 +397,27 @@ final class FileBrowserViewModel {
         isConfirmingSelectionDeletion = false
         isDeletingSelection = true
         defer { isDeletingSelection = false }
+        selectionDeletionResultMessage = nil
 
         let deletionTargets = deletableSelectedItems.map(RemoteFileDeletionTarget.init(item:))
+        var deletedCount = 0
+        var totalBytes: Int64 = 0
         var failureCount = 0
         var firstFailureReason: String?
+        var unconfirmedCount = 0
 
         if let deletionRepository {
             let deleter = RemoteFileDeleter(fileRepository: deletionRepository)
             for target in deletionTargets {
                 do {
-                    try await deleter.delete(target)
+                    let outcome = try await deleter.delete(target)
                     selectedPaths.remove(target.path)
+                    if outcome.isConfirmedGone {
+                        deletedCount += 1
+                        totalBytes += outcome.deletedBytes
+                    } else {
+                        unconfirmedCount += 1
+                    }
                 } catch {
                     failureCount += 1
                     firstFailureReason = firstFailureReason ?? error.localizedDescription
@@ -418,7 +429,12 @@ final class FileBrowserViewModel {
         }
 
         await loadDirectory()
-        selectionDeletionErrorMessage = firstFailureReason.map { "\(failureCount)件を削除できませんでした。\($0)" }
+        let messages = [
+            firstFailureReason.map { "\(failureCount)件を削除できませんでした。\($0)" },
+            RemoteFileDeletionSummary.unconfirmedMessage(count: unconfirmedCount)
+        ].compactMap { $0 }
+        selectionDeletionErrorMessage = messages.isEmpty ? nil : messages.joined(separator: "\n")
+        selectionDeletionResultMessage = RemoteFileDeletionSummary.message(deletedCount: deletedCount, totalBytes: totalBytes)
     }
 
     // MARK: - フィルター

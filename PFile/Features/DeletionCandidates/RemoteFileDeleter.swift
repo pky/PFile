@@ -13,6 +13,11 @@ extension RemoteFileDeletionTarget {
     }
 }
 
+struct RemoteFileDeletionOutcome: Equatable {
+    let isConfirmedGone: Bool
+    let deletedBytes: Int64
+}
+
 enum RemoteFileDeletionError: LocalizedError, Equatable {
     case emptyName, ambiguousName, missingItem, fileIdMismatch, directory, sizeMismatch
 
@@ -28,22 +33,47 @@ enum RemoteFileDeletionError: LocalizedError, Equatable {
     }
 }
 
+enum RemoteFileDeletionSummary {
+    static func message(deletedCount: Int, totalBytes: Int64) -> String? {
+        guard deletedCount != 0 else { return nil }
+        if totalBytes > 0 {
+            let size = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+            return "\(deletedCount)件をNASから削除しました（合計 \(size)）。"
+        }
+        return "\(deletedCount)件をNASから削除しました。"
+    }
+
+    static func unconfirmedMessage(count: Int) -> String? {
+        guard count != 0 else { return nil }
+        return "\(count)件は削除を実行しましたが、NASの一覧から消えたことを確かめられませんでした。"
+    }
+}
+
 @MainActor
 struct RemoteFileDeleter {
     let fileRepository: any FileRepository
 
-    /// 親ディレクトリを読み直して照合し、一致したときだけ削除する。
-    func delete(_ target: RemoteFileDeletionTarget) async throws {
+    /// 親ディレクトリの一覧で対象を照合して削除し、同じ一覧で確認した結果を返す。
+    func delete(_ target: RemoteFileDeletionTarget) async throws -> RemoteFileDeletionOutcome {
         try Task.checkCancellation()
         let parent = (target.path as NSString).deletingLastPathComponent
         let parentPath = parent.isEmpty ? "/" : parent
         let items = try await fileRepository.listDirectory(at: parentPath)
-        try validateDeletion(target, items: items)
+        let item = try validateDeletion(target, items: items)
         try Task.checkCancellation()
         try await fileRepository.deleteFile(inDirectory: parentPath, rawName: target.name)
+
+        let isConfirmedGone: Bool
+        do {
+            let remainingItems = try await fileRepository.listDirectory(at: parentPath)
+            isConfirmedGone = !remainingItems.contains { $0.name.unicodeScalars.elementsEqual(target.name.unicodeScalars) }
+        } catch {
+            isConfirmedGone = false
+        }
+        return RemoteFileDeletionOutcome(isConfirmedGone: isConfirmedGone, deletedBytes: item.size ?? target.fileSize ?? 0)
     }
 
-    private func validateDeletion(_ target: RemoteFileDeletionTarget, items: [DirectoryItem]) throws {
+    private func validateDeletion(_ target: RemoteFileDeletionTarget, items: [DirectoryItem]) throws -> DirectoryItem {
         guard !target.name.isEmpty else { throw RemoteFileDeletionError.emptyName }
         let normalizedName = target.name.precomposedStringWithCanonicalMapping
         let matchingItems = items.filter {
@@ -62,5 +92,6 @@ struct RemoteFileDeleter {
         if let fileSize = target.fileSize, let currentSize = item.size, fileSize != currentSize {
             throw RemoteFileDeletionError.sizeMismatch
         }
+        return item
     }
 }

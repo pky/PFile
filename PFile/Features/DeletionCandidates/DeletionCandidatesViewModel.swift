@@ -8,6 +8,7 @@ final class DeletionCandidatesViewModel {
     private(set) var isDeleting = false
     var isConfirmingDeletion = false
     private(set) var errorMessage: String?
+    private(set) var resultMessage: String?
     private(set) var failedPaths: Set<String> = []
 
     private let connectionId: UUID
@@ -77,17 +78,22 @@ final class DeletionCandidatesViewModel {
         }
         failedPaths = []
         errorMessage = nil
+        resultMessage = nil
+        var deletedCount = 0
+        var totalBytes: Int64 = 0
         var deletionFailureCount = 0
         var deletionFailureReason: String?
+        var unconfirmedCount = 0
         var candidateRemovalFailureCount = 0
 
         for (target, markedLocationKey) in deletionTargets {
             let path = target.path
+            let outcome: RemoteFileDeletionOutcome
             do {
                 guard let locationKey, markedLocationKey == locationKey else {
                     throw DeletionCheckError.locationMismatch
                 }
-                try await remoteFileDeleter.delete(target)
+                outcome = try await remoteFileDeleter.delete(target)
             } catch {
                 failedPaths.insert(path)
                 deletionFailureCount += 1
@@ -97,6 +103,12 @@ final class DeletionCandidatesViewModel {
                 continue
             }
 
+            if outcome.isConfirmedGone {
+                deletedCount += 1
+                totalBytes += outcome.deletedBytes
+            } else {
+                unconfirmedCount += 1
+            }
             do {
                 try await removeCandidate(at: path)
             } catch {
@@ -110,6 +122,9 @@ final class DeletionCandidatesViewModel {
         if let deletionFailureReason {
             messages.append("\(deletionFailureCount)件を削除できませんでした。\(deletionFailureReason)")
         }
+        if let unconfirmedMessage = RemoteFileDeletionSummary.unconfirmedMessage(count: unconfirmedCount) {
+            messages.append(unconfirmedMessage)
+        }
         if candidateRemovalFailureCount > 0 {
             messages.append("\(candidateRemovalFailureCount)件はNASから削除しましたが、候補から外せませんでした。")
         }
@@ -117,6 +132,7 @@ final class DeletionCandidatesViewModel {
             messages.append(errorMessage)
         }
         errorMessage = messages.isEmpty ? nil : messages.joined(separator: "\n")
+        resultMessage = RemoteFileDeletionSummary.message(deletedCount: deletedCount, totalBytes: totalBytes)
     }
 
     private func deletionFailureMessage(for error: any Error) -> String {
