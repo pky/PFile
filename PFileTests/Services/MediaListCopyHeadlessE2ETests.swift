@@ -134,6 +134,86 @@ final class MediaListCopyHeadlessE2ETests: XCTestCase {
     }
 
     @MainActor
+    func test走査中にコピー先の接続設定が変わると保存せず失敗する() async throws {
+        let schema = Schema([MediaList.self, MediaFile.self, RemoteConnection.self, WatchHistory.self])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        XCTAssertTrue(configuration.isStoredInMemoryOnly)
+        let container = try ModelContainer(for: schema, configurations: configuration)
+        let context = container.mainContext
+        let repository = MediaListRepositoryImpl(context: context)
+        let source = RemoteConnection(displayName: "NAS A", serviceType: .smb, startPath: "/original")
+        let sourceScope = ContentSource.remote(source.id).id
+        let list = try await repository.createList(name: "お気に入り", scopeID: sourceScope)
+        try await repository.addItems([video("/original/clip.mp4", size: 100, id: 1)], sourceID: sourceScope, to: list)
+
+        let edits: [(field: String, apply: (RemoteConnection) -> Void)] = [
+            ("host", { $0.host = "replacement.example" }),
+            ("port", { $0.port = 1445 }),
+            ("username", { $0.username = "other-viewer" }),
+            ("serviceType", { $0.serviceType = .sftp }),
+            ("startPath", { $0.startPath = "/replacement" }),
+            ("keychainIdentifier", { $0.keychainIdentifier = UUID().uuidString }),
+        ]
+        for (field, edit) in edits {
+            let target = RemoteConnection(
+                displayName: "NAS B", serviceType: .smb, host: "backup.example", port: 445,
+                username: "viewer", startPath: "/backup"
+            )
+            context.insert(target)
+            try context.save()
+            let targetScope = ContentSource.remote(target.id).id
+            let targetRoot = target.startPath
+            let targetFiles = MockFileRepository()
+            targetFiles.directoryItemsByPath = [targetRoot: [video("/backup/clip.mp4", size: 100, id: 101)]]
+            let service = MediaListCopyService(repository: repository, fileRepositoryFactory: { _ in
+                EditingFileRepository(repository: targetFiles, editConnection: {
+                    edit(target)
+                    do {
+                        try context.save()
+                    } catch {
+                        XCTFail("\(field) の変更を保存できませんでした: \(error)")
+                    }
+                })
+            })
+
+            do {
+                _ = try await service.copy(list: list, from: source, to: target)
+                XCTFail("\(field) が変わった場合はコピーが失敗する必要があります")
+            } catch {
+                XCTAssertFalse(error is CancellationError, field)
+            }
+            XCTAssertTrue(targetFiles.listedPaths.contains(targetRoot), field)
+
+            let savedRepository = MediaListRepositoryImpl(context: ModelContext(container))
+            let targetLists = try await savedRepository.fetchLists(in: targetScope)
+            let targetPaths = try await savedRepository.registeredPaths(for: targetScope)
+            XCTAssertTrue(targetLists.isEmpty, "\(field) が変わった場合はコピー先にリストを保存しない")
+            XCTAssertTrue(targetPaths.isEmpty, "\(field) が変わった場合はコピー先にファイルを保存しない")
+        }
+    }
+
+    private struct EditingFileRepository: FileRepository {
+        let repository: MockFileRepository
+        let editConnection: @MainActor () -> Void
+
+        func listDirectory(at path: String) async throws -> [DirectoryItem] {
+            let items = try await repository.listDirectory(at: path)
+            await editConnection()
+            return items
+        }
+
+        func fileExists(at path: String) async throws -> Bool { throw TestError.mock }
+        func download(from remotePath: String, to localURL: URL, progress: ((Double) -> Void)?) async throws { throw TestError.mock }
+        func upload(from localURL: URL, to remotePath: String, progress: ((Double) -> Void)?) async throws { throw TestError.mock }
+        func createDirectory(at path: String) async throws { throw TestError.mock }
+        func delete(at path: String) async throws { throw TestError.mock }
+        func deleteFile(inDirectory directoryPath: String, rawName: String) async throws { throw TestError.mock }
+        func move(from sourcePath: String, to destinationPath: String) async throws { throw TestError.mock }
+        func copy(from sourcePath: String, to destinationPath: String) async throws { throw TestError.mock }
+        func rename(at path: String, to newName: String) async throws { throw TestError.mock }
+    }
+
+    @MainActor
     private func assertCopyFails(
         _ service: MediaListCopyService, list: MediaList, source: RemoteConnection, target: RemoteConnection,
         file: StaticString = #filePath, line: UInt = #line
