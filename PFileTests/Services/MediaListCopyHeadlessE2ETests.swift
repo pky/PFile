@@ -192,6 +192,51 @@ final class MediaListCopyHeadlessE2ETests: XCTestCase {
         }
     }
 
+    @MainActor
+    func test走査中にコピー先のSMB共有名が変わると保存せず失敗する() async throws {
+        let schema = Schema([MediaList.self, MediaFile.self, RemoteConnection.self, WatchHistory.self])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        XCTAssertTrue(configuration.isStoredInMemoryOnly)
+        let container = try ModelContainer(for: schema, configurations: configuration)
+        let context = container.mainContext
+        let repository = MediaListRepositoryImpl(context: context)
+        let source = RemoteConnection(displayName: "NAS A", serviceType: .smb, startPath: "/original")
+        let target = RemoteConnection(displayName: "NAS B", serviceType: .smb, startPath: "/backup")
+        context.insert(target)
+        try context.save()
+        let sourceScope = ContentSource.remote(source.id).id
+        let targetScope = ContentSource.remote(target.id).id
+        let list = try await repository.createList(name: "お気に入り", scopeID: sourceScope)
+        try await repository.addItems([video("/original/clip.mp4", size: 100, id: 1)], sourceID: sourceScope, to: list)
+
+        var shareName = "old-share"
+        let targetFiles = MockFileRepository()
+        targetFiles.directoryItemsByPath = [target.startPath: [video("/backup/clip.mp4", size: 100, id: 101)]]
+        let service = MediaListCopyService(
+            repository: repository,
+            fileRepositoryFactory: { _ in
+                EditingFileRepository(repository: targetFiles, editConnection: {
+                    shareName = "new-share"
+                })
+            },
+            targetShareName: { _ in shareName }
+        )
+
+        do {
+            _ = try await service.copy(list: list, from: source, to: target)
+            XCTFail("SMB共有名が変わった場合はコピーが失敗する必要があります")
+        } catch {
+            XCTAssertFalse(error is CancellationError)
+        }
+        XCTAssertTrue(targetFiles.listedPaths.contains(target.startPath))
+
+        let savedRepository = MediaListRepositoryImpl(context: ModelContext(container))
+        let targetLists = try await savedRepository.fetchLists(in: targetScope)
+        let targetPaths = try await savedRepository.registeredPaths(for: targetScope)
+        XCTAssertTrue(targetLists.isEmpty)
+        XCTAssertTrue(targetPaths.isEmpty)
+    }
+
     private struct EditingFileRepository: FileRepository {
         let repository: MockFileRepository
         let editConnection: @MainActor () -> Void

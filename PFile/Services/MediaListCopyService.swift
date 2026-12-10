@@ -14,21 +14,45 @@ struct MediaListCopyService {
         case targetConnectionChanged
     }
 
+    private struct TargetConnectionSettings: Equatable {
+        let host: String?
+        let port: Int?
+        let username: String?
+        let serviceType: ServiceType
+        let startPathBytes: Data
+        let keychainIdentifier: String
+        let shareName: String?
+
+        init(_ connection: RemoteConnection, shareName: String?) {
+            host = connection.host
+            port = connection.port
+            username = connection.username
+            serviceType = connection.serviceType
+            startPathBytes = Data(connection.startPath.utf8)
+            keychainIdentifier = connection.keychainIdentifier
+            self.shareName = shareName
+        }
+    }
+
     private let repository: any MediaListRepository
     private let fileRepositoryFactory: (RemoteConnection) throws -> any FileRepository
+    private let targetShareName: (RemoteConnection) -> String?
 
     init(
         repository: any MediaListRepository,
-        fileRepositoryFactory: @escaping (RemoteConnection) throws -> any FileRepository
+        fileRepositoryFactory: @escaping (RemoteConnection) throws -> any FileRepository,
+        targetShareName: @escaping (RemoteConnection) -> String? = { _ in nil }
     ) {
         self.repository = repository
         self.fileRepositoryFactory = fileRepositoryFactory
+        self.targetShareName = targetShareName
     }
 
     func copy(list: MediaList, from source: RemoteConnection, to target: RemoteConnection) async throws -> Result {
         let listName = list.name
         let sourceRoot = source.startPath
         let targetRoot = target.startPath
+        let targetSettings = TargetConnectionSettings(target, shareName: targetShareName(target))
         let targetWasStored = target.modelContext != nil
         let targetScope = ContentSource.remote(target.id).id
         let files = try await repository.fetchFiles(in: list)
@@ -38,7 +62,7 @@ struct MediaListCopyService {
         try Task.checkCancellation()
         let targetRepository = try fileRepositoryFactory(target)
         let rootItems = try await targetRepository.listDirectory(at: targetRoot)
-        var listings = DirectoryListings(repository: targetRepository, itemsByPath: [Data(targetRoot.utf8): rootItems])
+        var listings = DirectoryListings(repository: targetRepository, itemsByPath: [targetSettings.startPathBytes: rootItems])
 
         var pathMatches: [DirectoryItem?] = []
         var fallbackKeys = Set<NameAndSize>()
@@ -82,7 +106,8 @@ struct MediaListCopyService {
         if !selectedItems.isEmpty {
             let lists = try await repository.fetchLists(in: targetScope)
             try Task.checkCancellation()
-            if targetWasStored, target.isDeleted || target.modelContext == nil {
+            if (targetWasStored && (target.isDeleted || target.modelContext == nil))
+                || TargetConnectionSettings(target, shareName: targetShareName(target)) != targetSettings {
                 throw CopyError.targetConnectionChanged
             }
             let existing = lists.first { $0.name == listName }

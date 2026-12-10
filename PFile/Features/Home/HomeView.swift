@@ -769,9 +769,15 @@ struct HomeView: View {
             listCopyMessage = "コピー元の接続先が見つかりません。"
             return
         }
-        let service = MediaListCopyService(repository: appEnvironment.mediaListRepository) { connection in
-            try SMBFileRepository(connection: connection, clientManager: appEnvironment.smbClientManager)
-        }
+        let service = MediaListCopyService(
+            repository: appEnvironment.mediaListRepository,
+            fileRepositoryFactory: { connection in
+                try SMBFileRepository(connection: connection, clientManager: appEnvironment.smbClientManager)
+            },
+            targetShareName: { connection in
+                (try? appEnvironment.smbClientManager.loadCredential(for: connection))?.shareName
+            }
+        )
         listCopyTask = Task {
             defer { listCopyTask = nil }
             do {
