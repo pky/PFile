@@ -151,6 +151,9 @@ final class ConnectionEditViewModel {
             password: password
         )
         try KeychainService.shared.save(credential, key: connection.keychainIdentifier)
+        // アプリ全体の SMBClientManager は接続先ごとにクライアントを保持するため、
+        // 古い設定で作ったクライアントを捨て、次の利用時に新しい設定で作り直させる
+        smbClientManager.disconnect(for: connection.id)
 
         do {
             try await remoteConnectionRepository.update(connection)
