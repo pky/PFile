@@ -77,6 +77,8 @@ struct HomeView: View {
     @State private var newListName = ""
     @State private var renameTarget: MediaList?
     @State private var renameText = ""
+    @State private var listCopyTask: Task<Void, Never>?
+    @State private var listCopyMessage: String?
 
     private var currentScopeID: String? {
         selectedSource?.id
@@ -123,6 +125,22 @@ struct HomeView: View {
                 .navigationTitle("PFile")
         } detail: {
             detailContent
+        }
+        .overlay(alignment: .top) {
+            if listCopyTask != nil {
+                ProgressView("NAS へコピー中…")
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.top)
+            }
+        }
+        .alert("リストのコピー", isPresented: Binding(
+            get: { listCopyMessage != nil },
+            set: { if !$0 { listCopyMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(listCopyMessage ?? "")
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
@@ -715,6 +733,17 @@ struct HomeView: View {
             } label: {
                 Label("名前を変更", systemImage: "pencil")
             }
+            let targets = listCopyTargets(for: list)
+            if !targets.isEmpty {
+                Menu {
+                    ForEach(targets, id: \.id) { target in
+                        Button(target.displayName) { startListCopy(list, to: target) }
+                    }
+                } label: {
+                    Label("別の NAS へコピー", systemImage: "doc.on.doc")
+                }
+                .disabled(listCopyTask != nil)
+            }
             Button(role: .destructive) {
                 Task {
                     await listsViewModel?.deleteList(list)
@@ -724,6 +753,48 @@ struct HomeView: View {
                 }
             } label: {
                 Label("削除", systemImage: "trash")
+            }
+        }
+    }
+
+    private func listCopyTargets(for list: MediaList) -> [RemoteConnection] {
+        guard case .remote(let sourceID) = ContentSource.from(id: list.scopeID) else { return [] }
+        return (connectionsViewModel?.connections ?? []).filter { $0.id != sourceID && $0.serviceType == .smb }
+    }
+
+    private func startListCopy(_ list: MediaList, to target: RemoteConnection) {
+        guard listCopyTask == nil else { return }
+        guard case .remote(let sourceID) = ContentSource.from(id: list.scopeID),
+              let source = connectionsViewModel?.connections.first(where: { $0.id == sourceID }) else {
+            listCopyMessage = "コピー元の接続先が見つかりません。"
+            return
+        }
+        let service = MediaListCopyService(
+            repository: appEnvironment.mediaListRepository,
+            fileRepositoryFactory: { connection in
+                try SMBFileRepository(connection: connection, clientManager: appEnvironment.smbClientManager)
+            },
+            targetShareName: { connection in
+                (try? appEnvironment.smbClientManager.loadCredential(for: connection))?.shareName
+            }
+        )
+        listCopyTask = Task {
+            defer { listCopyTask = nil }
+            do {
+                let result = try await service.copy(list: list, from: source, to: target)
+                NotificationCenter.default.post(name: .mediaListsDidChange, object: nil)
+                guard !Task.isCancelled else { return }
+                let counts = [
+                    "追加した項目 \(result.addedCount) 件",
+                    "うち名前とサイズで一致 \(result.fallbackAddedCount) 件",
+                    "見つからなかった項目 \(result.notFoundCount) 件",
+                ]
+                listCopyMessage = (counts + result.notFoundNames).joined(separator: "\n")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                listCopyMessage = "リストをコピーできませんでした。接続先と保存の状態を確認してください。"
             }
         }
     }
