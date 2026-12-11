@@ -61,7 +61,15 @@ struct RemoteFileDeleter {
         let items = try await fileRepository.listDirectory(at: parentPath)
         let item = try validateDeletion(target, items: items)
         try Task.checkCancellation()
-        try await fileRepository.deleteFile(inDirectory: parentPath, rawName: target.name)
+        let deletionError: Error?
+        do {
+            try await fileRepository.deleteFile(inDirectory: parentPath, rawName: target.name)
+            deletionError = nil
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            deletionError = error
+        }
 
         let isConfirmedGone: Bool
         do {
@@ -69,6 +77,9 @@ struct RemoteFileDeleter {
             isConfirmedGone = !remainingItems.contains { $0.name.unicodeScalars.elementsEqual(target.name.unicodeScalars) }
         } catch {
             isConfirmedGone = false
+        }
+        if let deletionError, !isConfirmedGone {
+            throw deletionError
         }
         return RemoteFileDeletionOutcome(isConfirmedGone: isConfirmedGone, deletedBytes: item.size ?? target.fileSize ?? 0)
     }
