@@ -199,6 +199,21 @@ struct FileBrowserSelectionDeletionTests {
         #expect(vm.selectionDeletionErrorMessage?.contains("1件") == true)
     }
 
+    @Test("削除のエラー後に動画が消えていれば、削除した1件として表示して選択から外す")
+    func confirmSelectionDeletion_deleteErrorAfterRemoval_reportsSuccess() async {
+        let fixture = await makeFixture(selecting: [first])
+        let vm = fixture.viewModel
+        fixture.deletionRepository.deleteFileErrorAfterRemoval = TestError.mock
+
+        vm.requestSelectionDeletion()
+        await vm.confirmSelectionDeletion(using: fixture.deletionRepository)
+
+        #expect(!vm.items.contains { $0.path == first.path })
+        #expect(vm.selectionDeletionErrorMessage == nil)
+        #expect(vm.selectionDeletionResultMessage?.contains("1件をNASから削除しました") == true)
+        #expect(vm.selectedPaths.isEmpty)
+    }
+
     @Test("削除用の接続がなければ動画を削除せず、すべての選択を残す")
     func confirmSelectionDeletion_missingRepository_keepsSelection() async {
         let fixture = await makeFixture(selecting: [first, second])
