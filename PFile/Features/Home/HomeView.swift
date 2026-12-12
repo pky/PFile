@@ -630,6 +630,7 @@ struct HomeView: View {
                             } label: {
                                 Label("リストを作成", systemImage: "plus")
                             }
+                            listCopyMenu
                             Button(role: .destructive) {
                                 showDeleteListsSheet = true
                             } label: {
@@ -753,6 +754,31 @@ struct HomeView: View {
                 }
             } label: {
                 Label("削除", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var listCopyMenu: some View {
+        if let listsViewModel {
+            let listsWithTargets = listsViewModel.lists.compactMap { list -> (list: MediaList, targets: [RemoteConnection])? in
+                let targets = listCopyTargets(for: list)
+                guard !targets.isEmpty else { return nil }
+                return (list, targets)
+            }
+            if !listsWithTargets.isEmpty {
+                Menu {
+                    ForEach(listsWithTargets, id: \.list.id) { entry in
+                        Menu(entry.list.name) {
+                            ForEach(entry.targets, id: \.id) { target in
+                                Button(target.displayName) { startListCopy(entry.list, to: target) }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("リストを別の NAS へコピー", systemImage: "doc.on.doc")
+                }
+                .disabled(listCopyTask != nil)
             }
         }
     }
