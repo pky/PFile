@@ -52,6 +52,8 @@ struct HomeView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var targetTab: MainTab? = nil
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    // iPhone など compact 幅では columnVisibility が効かないため、表示する列をこちらで切り替える
+    @State private var preferredCompactColumn: NavigationSplitViewColumn = .sidebar
     @Namespace private var tabIndicator
 
 #if DEBUG && targetEnvironment(simulator)
@@ -91,6 +93,7 @@ struct HomeView: View {
         selectedSource = source
         selectedTab = .browse
         columnVisibility = .detailOnly
+        preferredCompactColumn = .detail
     }
 
     private func selectRemoteConnection(_ connection: RemoteConnection) {
@@ -120,7 +123,10 @@ struct HomeView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView(
+            columnVisibility: $columnVisibility,
+            preferredCompactColumn: $preferredCompactColumn
+        ) {
             sidebarContent
                 .navigationTitle("PFile")
         } detail: {
@@ -271,7 +277,10 @@ struct HomeView: View {
         .task {
             await appEnvironment.purchaseService.configure()
         }
-        .onChange(of: selectedSource) { _, _ in
+        .onChange(of: selectedSource) { _, newSource in
+            if newSource == nil {
+                preferredCompactColumn = .sidebar
+            }
             Task {
                 await listsViewModel?.updateScope(currentScopeID)
                 if case .list(let id) = selectedTab,
