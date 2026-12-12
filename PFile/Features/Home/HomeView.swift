@@ -277,7 +277,10 @@ struct HomeView: View {
         .task {
             await appEnvironment.purchaseService.configure()
         }
-        .onChange(of: selectedSource) { _, _ in
+        .onChange(of: selectedSource) { _, newSource in
+            if newSource == nil {
+                preferredCompactColumn = .sidebar
+            }
             Task {
                 await listsViewModel?.updateScope(currentScopeID)
                 if case .list(let id) = selectedTab,
