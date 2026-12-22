@@ -11,13 +11,26 @@ struct Stereo3DConversionJobTests {
         #expect(Stereo3DFileNaming.outputName(for: "a") == "a_3D.mp4")
     }
 
-    @Test("仮アップロード名はドットで始まり、出力名と異なる")
-    func temporaryUploadName_isHiddenAndDistinct() {
+    @Test("同じ出力名の仮アップロード名は毎回同じで、ドットで始まり、出力名と異なる")
+    func temporaryUploadName_isStableHiddenAndDistinct() {
         let outputName = "a_3D.mp4"
-        let temporaryName = Stereo3DFileNaming.temporaryUploadName(for: outputName, token: "sample")
+        let temporaryName = Stereo3DFileNaming.temporaryUploadName(for: outputName)
 
+        #expect(temporaryName == Stereo3DFileNaming.temporaryUploadName(for: outputName))
         #expect(temporaryName.hasPrefix("."))
+        #expect(!temporaryName.contains("/"))
         #expect(temporaryName != outputName)
+    }
+
+    @Test("NFC で255バイトを超える出力名でも、仮アップロード名はドットで始まり255バイト以内で毎回同じ")
+    func temporaryUploadName_isStableAndFitsByteLimitForLongOutputName() {
+        let outputName = String(repeating: "e\u{301}", count: 128) + "_3D.mp4"
+        let temporaryName = Stereo3DFileNaming.temporaryUploadName(for: outputName)
+
+        #expect(outputName.precomposedStringWithCanonicalMapping.utf8.count > 255)
+        #expect(temporaryName.hasPrefix("."))
+        #expect(temporaryName.precomposedStringWithCanonicalMapping.utf8.count <= 255)
+        #expect(temporaryName == Stereo3DFileNaming.temporaryUploadName(for: outputName))
     }
 
     @Test("出力が既にあれば、ファイルを転送せず出力名の重複を返す")
@@ -42,7 +55,24 @@ struct Stereo3DConversionJobTests {
                 try await fixture.run()
             }
 
-            #expect(fixture.repository.calls == fixture.callsBeforeUpload)
+            #expect(fixture.repository.calls == fixture.callsThroughConversion + [.exists(fixture.outputPath)])
+        }
+    }
+
+    @Test("前回の仮ファイルをアップロード前に削除し、削除結果にかかわらずリネームまで完了する",
+          arguments: [false, true])
+    func run_uploadsAndRenamesAfterAttemptingToDeleteStaleTemporaryFile(deleteFails: Bool) async throws {
+        try await withFixture { fixture in
+            fixture.repository.temporaryFileExists = true
+            fixture.repository.deleteError = deleteFails ? .delete : nil
+
+            let outputPath = try await fixture.run()
+
+            #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
+                .delete(fixture.temporaryPath), .upload(fixture.temporaryPath),
+                .exists(fixture.outputPath), .rename(fixture.temporaryPath, fixture.outputName)
+            ])
+            #expect(outputPath == fixture.outputPath)
         }
     }
 
@@ -55,9 +85,8 @@ struct Stereo3DConversionJobTests {
                 try await fixture.run()
             }
 
-            let temporaryPath = try fixture.requireTemporaryUploadPath()
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(temporaryPath), .exists(fixture.outputPath), .delete(temporaryPath)
+                .upload(fixture.temporaryPath), .exists(fixture.outputPath), .delete(fixture.temporaryPath)
             ])
         }
     }
@@ -73,9 +102,8 @@ struct Stereo3DConversionJobTests {
                 try await fixture.run()
             }
 
-            let temporaryPath = try fixture.requireTemporaryUploadPath()
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(temporaryPath), .delete(temporaryPath)
+                .upload(fixture.temporaryPath), .delete(fixture.temporaryPath)
             ])
         }
     }
@@ -89,10 +117,9 @@ struct Stereo3DConversionJobTests {
                 try await fixture.run()
             }
 
-            let temporaryPath = try fixture.requireTemporaryUploadPath()
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(temporaryPath), .exists(fixture.outputPath),
-                .rename(temporaryPath, fixture.outputName), .delete(temporaryPath)
+                .upload(fixture.temporaryPath), .exists(fixture.outputPath),
+                .rename(fixture.temporaryPath, fixture.outputName), .delete(fixture.temporaryPath)
             ])
         }
     }
@@ -117,9 +144,8 @@ struct Stereo3DConversionJobTests {
                 try await Task { try await fixture.run() }.value
             }
 
-            let temporaryPath = try fixture.requireTemporaryUploadPath()
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(temporaryPath), .delete(temporaryPath)
+                .upload(fixture.temporaryPath), .delete(fixture.temporaryPath)
             ])
         }
     }
@@ -129,15 +155,14 @@ struct Stereo3DConversionJobTests {
         try await withFixture { fixture in
             let outputPath = try await fixture.run()
 
-            let temporaryPath = try fixture.requireTemporaryUploadPath()
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(temporaryPath), .exists(fixture.outputPath),
-                .rename(temporaryPath, fixture.outputName)
+                .upload(fixture.temporaryPath), .exists(fixture.outputPath),
+                .rename(fixture.temporaryPath, fixture.outputName)
             ])
             #expect(outputPath == fixture.outputPath)
             let finished = Stereo3DConversionPhase.finished(outputPath: fixture.outputPath)
             #expect(fixture.lastPhase?.phase == finished)
-            #expect(fixture.lastPhase?.precedingCall == .rename(temporaryPath, fixture.outputName))
+            #expect(fixture.lastPhase?.precedingCall == .rename(fixture.temporaryPath, fixture.outputName))
         }
     }
 
@@ -146,9 +171,9 @@ struct Stereo3DConversionJobTests {
         try await withFixture(parent: "/") { fixture in
             let outputPath = try await fixture.run()
 
-            let temporaryPath = try fixture.requireTemporaryUploadPath()
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(temporaryPath), .exists("/a_3D.mp4"), .rename(temporaryPath, fixture.outputName)
+                .upload(fixture.temporaryPath), .exists("/a_3D.mp4"),
+                .rename(fixture.temporaryPath, fixture.outputName)
             ])
             #expect(outputPath == "/a_3D.mp4")
         }
@@ -188,18 +213,23 @@ struct Stereo3DConversionJobTests {
 private final class Fixture {
     let sourcePath: String
     let outputPath: String
+    let temporaryPath: String
     let outputName = "a_3D.mp4"
     let workDirectory: URL
     let repository: RecordingRepository
-    private let parentPrefix: String
     private(set) var lastPhase: (phase: Stereo3DConversionPhase, precedingCall: RecordingRepository.Call?)?
 
     init(parent: String) throws {
-        parentPrefix = parent == "/" ? "/" : parent + "/"
+        let parentPrefix = parent == "/" ? "/" : parent + "/"
         sourcePath = parentPrefix + "a.mkv"
         outputPath = parentPrefix + outputName
+        temporaryPath = parentPrefix + Stereo3DFileNaming.temporaryUploadName(for: outputName)
         workDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        repository = RecordingRepository(workDirectory: workDirectory)
+        repository = RecordingRepository(
+            workDirectory: workDirectory,
+            outputPath: outputPath,
+            temporaryPath: temporaryPath
+        )
         try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: false)
     }
 
@@ -212,7 +242,7 @@ private final class Fixture {
     }
 
     var callsBeforeUpload: [RecordingRepository.Call] {
-        callsThroughConversion + [.exists(outputPath)]
+        callsThroughConversion + [.exists(outputPath), .exists(temporaryPath)]
     }
 
     func run(conversion: FakeConverter.Behavior = .succeed) async throws -> String {
@@ -222,20 +252,11 @@ private final class Fixture {
         let job = Stereo3DConversionJob(
             fileRepository: repository,
             converter: converter,
-            workDirectory: workDirectory,
-            makeToken: { "sample" }
+            workDirectory: workDirectory
         )
         return try await job.run(sourcePath: sourcePath) {
             self.lastPhase = ($0, self.repository.calls.last)
         }
-    }
-
-    func requireTemporaryUploadPath() throws -> String {
-        let path = try #require(repository.uploadedPath)
-        #expect(path.hasPrefix(parentPrefix + "."))
-        #expect(!path.dropFirst(parentPrefix.count).contains("/"))
-        #expect(path != outputPath)
-        return path
     }
 }
 
@@ -257,17 +278,21 @@ private final class RecordingRepository: FileRepository {
     static let convertedData = Data([2])
 
     let workDirectory: URL
+    let outputPath: String
+    let temporaryPath: String
     var outputAppearsOnCheck: Int?
+    var temporaryFileExists = false
     var uploadError: RepositoryError?
     var renameError: RepositoryError?
     var deleteError: RepositoryError?
     var cancelAfterUpload = false
-    private var existenceChecks = 0
+    private var outputExistenceChecks = 0
     private(set) var calls: [Call] = []
-    private(set) var uploadedPath: String?
 
-    init(workDirectory: URL) {
+    init(workDirectory: URL, outputPath: String, temporaryPath: String) {
         self.workDirectory = workDirectory
+        self.outputPath = outputPath
+        self.temporaryPath = temporaryPath
     }
 
     func recordConversion() {
@@ -276,8 +301,9 @@ private final class RecordingRepository: FileRepository {
 
     func fileExists(at path: String) async throws -> Bool {
         calls.append(.exists(path))
-        existenceChecks += 1
-        return outputAppearsOnCheck.map { existenceChecks >= $0 } ?? false
+        guard path == outputPath else { return path == temporaryPath && temporaryFileExists }
+        outputExistenceChecks += 1
+        return outputAppearsOnCheck.map { outputExistenceChecks >= $0 } ?? false
     }
 
     func download(from remotePath: String, to localURL: URL, progress: ((Double) -> Void)?) async throws {
@@ -289,7 +315,6 @@ private final class RecordingRepository: FileRepository {
 
     func upload(from localURL: URL, to remotePath: String, progress: ((Double) -> Void)?) async throws {
         calls.append(.upload(remotePath))
-        uploadedPath = remotePath
         try requireFileURL(localURL, inside: workDirectory)
         let data = try Data(contentsOf: localURL)
         #expect(data == Self.convertedData)
