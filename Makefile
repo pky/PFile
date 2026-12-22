@@ -47,6 +47,6 @@ clean:
 setup:
 	gem install xcpretty --no-document --user-install 2>/dev/null || true
 	sh scripts/prepare-mobilevlckit-binary.sh
-	sh scripts/prepare-depth-model.sh
+	sh scripts/prepare-depth-model.sh || echo "Depth model was not prepared. 3D conversion will be unavailable."
 	xcodegen generate
 	sh scripts/setup-hooks.sh
