@@ -813,7 +813,7 @@ struct MediaVideoScreen<Renderer: View>: View {
 
                             Spacer()
                         }
-                        .padding(.leading, 16)
+                        .padding(.leading, isCompact ? 8 : 16)
                         .padding(.top, 8)
                         Spacer()
                     }
