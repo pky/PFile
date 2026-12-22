@@ -47,5 +47,6 @@ clean:
 setup:
 	gem install xcpretty --no-document --user-install 2>/dev/null || true
 	sh scripts/prepare-mobilevlckit-binary.sh
+	sh scripts/prepare-depth-model.sh
 	xcodegen generate
 	sh scripts/setup-hooks.sh

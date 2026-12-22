@@ -42,6 +42,7 @@ AuthKey_*.p8
 
 # Local binary artifacts
 Packages/MobileVLCKitBinary/Artifacts/
+PFile/Resources/DepthModel/
 
 # Claude Code
 .claude/
