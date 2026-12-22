@@ -79,13 +79,17 @@ final class Stereo3DConversionJob {
 
         let temporaryName = Stereo3DFileNaming.temporaryUploadName(for: outputName)
         let temporaryPath = parent.appendingPathComponent(temporaryName)
+        // 同じ名前のディレクトリがあっても中身ごと消さないよう、ファイルだけを消す API を使う。
+        let deleteTemporaryFile = { [fileRepository] in
+            try await fileRepository.deleteFile(inDirectory: parent as String, rawName: temporaryName)
+        }
 
         onPhase(.uploading)
         try await checkOutputIsAvailable(at: outputPath)
         let temporaryFileExists = try await fileRepository.fileExists(at: temporaryPath)
         try Task.checkCancellation()
         if temporaryFileExists {
-            try? await fileRepository.delete(at: temporaryPath)
+            try? await deleteTemporaryFile()
         }
         try Task.checkCancellation()
         do {
@@ -94,7 +98,7 @@ final class Stereo3DConversionJob {
             try await fileRepository.rename(at: temporaryPath, to: outputName)
         } catch {
             // ジョブがキャンセル済みでも後片付けは最後まで待つ。
-            await Task { try? await fileRepository.delete(at: temporaryPath) }.value
+            await Task { try? await deleteTemporaryFile() }.value
             throw error
         }
 
