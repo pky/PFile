@@ -1,0 +1,234 @@
+#if !targetEnvironment(simulator)
+import AMSMB2
+import AVFoundation
+import Observation
+import UIKit
+
+@MainActor
+@Observable
+final class Stereo3DPlayerViewModel: Identifiable {
+    private(set) var renderer: Stereo3DRealtimeRenderer?
+    private(set) var errorMessage: String?
+    private(set) var hasFrame = false
+    private(set) var isBuffering = false
+    private(set) var wantsToPlay = true
+    private(set) var showsControls = false
+    private(set) var duration = 0.0
+    private(set) var position = 0.0
+    private var scrubPosition: Double?
+
+    var displayedPosition: Double { scrubPosition ?? position }
+
+    private let item: DirectoryItem
+    private let connection: RemoteConnection
+    private let smbClientManager: SMBClientManager
+    @ObservationIgnored private let sessionID = UUID()
+    @ObservationIgnored private var controller: AVPlayerVideoController?
+    @ObservationIgnored private var client: SMB2Manager?
+    @ObservationIgnored private var setupTask: Task<Void, Never>?
+    @ObservationIgnored private var previousRemoteMode: OrientationMode?
+    @ObservationIgnored private var hasPlayed = false
+
+    init(item: DirectoryItem, connection: RemoteConnection, smbClientManager: SMBClientManager) {
+        self.item = item
+        self.connection = connection
+        self.smbClientManager = smbClientManager
+    }
+
+    static func supports(_ name: String) -> Bool {
+        ["mp4", "m4v", "mov"].contains((name as NSString).pathExtension.lowercased())
+    }
+
+    func start() {
+        guard previousRemoteMode == nil else { return }
+        let orientation = OrientationService.shared
+        previousRemoteMode = orientation.mode(for: .remote)
+        orientation.activate(.remote, contextID: sessionID)
+        orientation.setMode(.landscape, for: .remote)
+        UIApplication.shared.isIdleTimerDisabled = true
+
+        guard StereoDepthEstimator.modelURL != nil else {
+            errorMessage = "奥行き推定のモデルが入っていません"
+            return
+        }
+        setupTask = Task {
+            defer { setupTask = nil }
+            do {
+                try await preparePlayback()
+            } catch {
+                guard !Task.isCancelled else { return }
+                fail("3D 再生を開始できませんでした")
+            }
+        }
+    }
+
+    func stop() {
+        stopPlayback()
+        guard let previousRemoteMode else { return }
+        let orientation = OrientationService.shared
+        orientation.setMode(previousRemoteMode, for: .remote)
+        orientation.deactivate(contextID: sessionID)
+        self.previousRemoteMode = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    func stopPlayback() {
+        setupTask?.cancel()
+        renderer?.stop()
+        renderer = nil
+        controller?.tearDown()
+        controller = nil
+        if let client {
+            self.client = nil
+            Self.disconnect(client)
+        }
+    }
+
+    func toggleControls() {
+        showsControls.toggle()
+    }
+
+    func togglePlayback() {
+        guard let controller else { return }
+        controller.togglePlayPause()
+        if controller.isSeeking { renderer?.invalidateDepth() }
+        updatePlaybackIntent()
+    }
+
+    func setScrubbing(_ editing: Bool) {
+        if editing {
+            scrubPosition = displayedPosition
+        } else if let target = scrubPosition {
+            scrubPosition = nil
+            seek(to: target)
+        }
+    }
+
+    func setSeekPosition(_ seconds: Double) {
+        if scrubPosition != nil {
+            scrubPosition = seconds
+        } else {
+            seek(to: seconds)
+        }
+    }
+
+    private func seek(to seconds: Double) {
+        guard let controller, duration > 0 else { return }
+        position = min(max(0, seconds), duration)
+        renderer?.invalidateDepth()
+        controller.seek(toSeconds: position)
+    }
+
+    private func preparePlayback() async throws {
+        let videoOutput = AVPlayerItemVideoOutput(
+            pixelBufferAttributes: StereoFrameRenderer.bufferAttributes()
+        )
+        videoOutput.suppressesPlayerRendering = true
+        let renderer = try Stereo3DRealtimeRenderer(videoOutput: videoOutput)
+        try await renderer.loadModel()
+        try Task.checkCancellation()
+
+        let credential = try smbClientManager.loadCredential(for: connection)
+        let share = credential.shareName == "/" ? "" : credential.shareName
+        let client = try smbClientManager.makeDedicatedClient(for: connection)
+        // 接続・属性取得中に閉じた場合は、準備処理がクライアントを切断する。
+        var attached = false
+        defer { if !attached { Self.disconnect(client) } }
+        try await SMB2OperationGate.runAsync {
+            try await client.connectShare(name: share)
+        }
+        try Task.checkCancellation()
+        let path = try await Self.resolvePath(client: client, path: item.path)
+        let fileSize = try await resolveFileSize(client: client, path: path)
+        try Task.checkCancellation()
+
+        let id = sessionID.uuidString
+        let dataSource = SMBByteRangeDataSource(client: client, path: path, fileSize: fileSize, ownerID: id)
+        let controller = AVPlayerVideoController(
+            dataSource: dataSource, contentType: contentType, fileName: item.name, startPositionSeconds: 0,
+            ownerID: id, mediaID: id, videoOutput: videoOutput
+        )
+        self.client = client
+        self.controller = controller
+        attached = true
+        connectCallbacks(controller: controller, renderer: renderer)
+        controller.load()
+        try Task.checkCancellation()
+
+        guard let asset = controller.player.currentItem?.asset,
+              let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw Stereo3DConversionError.unsupportedFormat
+        }
+        let (transform, formats) = try await track.load(.preferredTransform, .formatDescriptions)
+        try Task.checkCancellation()
+
+        renderer.configure(transform: transform, format: formats.first)
+        self.renderer = renderer
+    }
+
+    private func connectCallbacks(controller: AVPlayerVideoController, renderer: Stereo3DRealtimeRenderer) {
+        controller.onTimeChanged = { [weak self] seconds in self?.position = seconds }
+        controller.onDurationChanged = { [weak self] duration in self?.duration = duration }
+        controller.onBufferingChanged = { [weak self] buffering in self?.isBuffering = buffering }
+        controller.onPlayingChanged = { [weak self] playing in
+            guard let self else { return }
+            if playing { self.hasPlayed = true }
+            self.updatePlaybackIntent()
+        }
+        controller.onFailed = { [weak self] _ in self?.fail("動画を読み込めませんでした") }
+        renderer.canReadFrames = { [weak controller] in controller?.isSeeking == false }
+        renderer.isPlaybackPaused = { [weak controller] in controller?.isPaused == true }
+        renderer.onDrawableAttached = { [weak controller] in controller?.markDrawableReady() }
+        renderer.onFirstFrame = { [weak self] in self?.hasFrame = true }
+        renderer.onFailure = { [weak self] message in self?.fail(message) }
+    }
+
+    private func updatePlaybackIntent() {
+        wantsToPlay = controller?.intendsToPlay == true
+        renderer?.setMeasuring(hasPlayed && wantsToPlay)
+    }
+
+    private func fail(_ message: String) {
+        errorMessage = message
+        stopPlayback()
+    }
+
+    private var contentType: String {
+        switch (item.name as NSString).pathExtension.lowercased() {
+        case "mov": AVFileType.mov.rawValue
+        case "m4v": "com.apple.m4v-video"
+        default: AVFileType.mp4.rawValue
+        }
+    }
+
+    private static func resolvePath(client: SMB2Manager, path: String) async throws -> String {
+        let original = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        let normalized = original.precomposedStringWithCanonicalMapping
+        guard !normalized.utf8.elementsEqual(original.utf8) else { return normalized }
+        if (try? await attributes(client: client, path: normalized)) != nil { return normalized }
+        try Task.checkCancellation()
+        if (try? await attributes(client: client, path: original)) != nil { return original }
+        return normalized
+    }
+
+    private func resolveFileSize(client: SMB2Manager, path: String) async throws -> UInt64 {
+        if let size = item.size, size > 0 { return UInt64(size) }
+        let attributes = try await Self.attributes(client: client, path: path)
+        return UInt64(max(0, attributes[.fileSizeKey] as? Int64 ?? 0))
+    }
+
+    private static func attributes(client: SMB2Manager, path: String) async throws -> [URLResourceKey: any Sendable] {
+        try await withCheckedThrowingContinuation { continuation in
+            client.attributesOfItem(atPath: path) { continuation.resume(with: $0) }
+        }
+    }
+
+    private static func disconnect(_ client: SMB2Manager) {
+        Task {
+            try? await SMB2OperationGate.runAsync {
+                try await client.disconnectShare(gracefully: true)
+            }
+        }
+    }
+}
+#endif

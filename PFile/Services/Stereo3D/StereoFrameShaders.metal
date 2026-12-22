@@ -35,3 +35,27 @@ kernel void stereo3DSynthesize(
     uv.x += (position.x < eyeWidth ? -shift : shift) / float(eyeWidth);
     output.write(input.sample(linearClamp, uv), position);
 }
+
+kernel void stereo3DPresent(
+    texture2d<half, access::sample> stereo [[texture(0)]],
+    texture2d<half, access::write> drawable [[texture(1)]],
+    uint2 position [[thread_position_in_grid]]
+) {
+    float2 size = float2(drawable.get_width(), drawable.get_height());
+    if (any(float2(position) >= size)) {
+        return;
+    }
+    float2 stereoSize = float2(stereo.get_width(), stereo.get_height());
+    float scale = min(size.x / stereoSize.x, size.y / stereoSize.y);
+    float2 fittedSize = stereoSize * scale;
+    float2 uv = (float2(position) + 0.5f - (size - fittedSize) * 0.5f) / fittedSize;
+    if (any(uv < 0.0f) || any(uv >= 1.0f)) {
+        drawable.write(half4(0.0h, 0.0h, 0.0h, 1.0h), position);
+        return;
+    }
+    // 縮小時に左右の映像が中央の境界で混ざらないようにする。
+    float eye = uv.x < 0.5f ? 0.0f : 0.5f;
+    float halfTexel = 0.5f / stereoSize.x;
+    uv.x = clamp(uv.x, eye + halfTexel, eye + 0.5f - halfTexel);
+    drawable.write(half4(stereo.sample(linearClamp, uv).rgb, 1.0h), position);
+}

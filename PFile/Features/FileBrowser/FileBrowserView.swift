@@ -133,6 +133,9 @@ private struct DirectoryContentView: View {
     @State private var deletionSession: DeletionSession?
     @State private var thumbnailChoiceItem: DirectoryItem?
     @State private var stereo3DConversion: Stereo3DConversionViewModel?
+#if !targetEnvironment(simulator)
+    @State private var stereo3DPlayer: Stereo3DPlayerViewModel?
+#endif
     @State private var orientationContextID = UUID()
 
     var body: some View {
@@ -230,6 +233,11 @@ private struct DirectoryContentView: View {
             MediaViewerContainerView(route: route, onReturnHome: onReturnHome)
                 .environment(\.appEnvironment, appEnvironment)
         }
+#if !targetEnvironment(simulator)
+        .fullScreenCover(item: $stereo3DPlayer) { player in
+            Stereo3DPlayerView(viewModel: player)
+        }
+#endif
         .sheet(isPresented: $showAddToListSheet) {
             if let viewModel {
                 AddToListSheet(
@@ -658,6 +666,17 @@ private struct DirectoryContentView: View {
                 } label: {
                     Label("3D に変換", systemImage: "rectangle.split.2x1")
                 }
+#if !targetEnvironment(simulator)
+                if Stereo3DPlayerViewModel.supports(item.name) {
+                    Button {
+                        stereo3DPlayer = Stereo3DPlayerViewModel(
+                            item: item, connection: connection, smbClientManager: appEnvironment.smbClientManager
+                        )
+                    } label: {
+                        Label("3D で再生", systemImage: "eyeglasses")
+                    }
+                }
+#endif
             }
         } else if item.isPDF {
             Button {
