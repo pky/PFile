@@ -29,11 +29,45 @@ kernel void stereo3DSynthesize(
         return;
     }
     uint eyeWidth = output.get_width() / 2;
-    float2 uv = (float2(position.x % eyeWidth, position.y) + 0.5f) / float2(eyeWidth, output.get_height());
-    float d = float(depth.sample(linearClamp, uv).r);
-    float shift = (0.015f * float(eyeWidth)) * (d - 0.5f);
-    uv.x += (position.x < eyeWidth ? -shift : shift) / float(eyeWidth);
-    output.write(input.sample(linearClamp, uv), position);
+    float width = float(eyeWidth);
+    float x = float(position.x % eyeWidth) + 0.5f;
+    float v = (float(position.y) + 0.5f) / float(output.get_height());
+    // 元の画素は x + direction * gain * (d - 0.5) へ移す。左目は手前ほど右、右目は手前ほど左（交差視差）。
+    float direction = position.x < eyeWidth ? 1.0f : -1.0f;
+    float gain = 0.015f * width;
+    int radius = int(ceil(gain * 0.5f)) + 1;
+
+    // 奥行きは移す前の画素で読む。同じ位置に複数が移るときは手前を選ぶ。
+    float hitDepth = -1.0f;
+    float sourceX = x;
+    float minDepth = 2.0f;
+    for (int i = -radius; i <= radius; i++) {
+        float candidate = x + float(i);
+        float d = float(depth.sample(linearClamp, float2(candidate / width, v)).r);
+        minDepth = min(minDepth, d);
+        float landing = candidate + direction * gain * (d - 0.5f);
+        if (abs(landing - x) <= 0.5f && d > hitDepth) {
+            hitDepth = d;
+            sourceX = x - direction * gain * (d - 0.5f);
+        }
+    }
+    // どの画素も移ってこない位置（手前の物の陰から見える部分）は、近くの奥の画素で埋める。
+    if (hitDepth < 0.0f) {
+        float nearest = INFINITY;
+        for (int i = -radius; i <= radius; i++) {
+            float candidate = x + float(i);
+            float d = float(depth.sample(linearClamp, float2(candidate / width, v)).r);
+            if (d > minDepth + 0.05f) {
+                continue;
+            }
+            float error = abs(candidate + direction * gain * (d - 0.5f) - x);
+            if (error < nearest) {
+                nearest = error;
+                sourceX = candidate;
+            }
+        }
+    }
+    output.write(input.sample(linearClamp, float2(sourceX / width, v)), position);
 }
 
 kernel void stereo3DPresent(
