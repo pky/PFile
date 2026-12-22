@@ -137,6 +137,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
         try await SMB2OperationGate.runAsync {
             try await client.connectShare(name: share)
         }
+        // AMSMB2 はタイムアウト後も libsmb2 のコールバックが解放済みの待機データを参照するため、接続後はタイムアウトさせない。
+        client.timeout = 0
         try Task.checkCancellation()
         let path = try await Self.resolvePath(client: client, path: item.path)
         let fileSize = try await resolveFileSize(client: client, path: path)
