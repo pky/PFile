@@ -40,6 +40,10 @@ final class StereoDepthEstimator {
         request.imageCropAndScaleOption = .scaleFill
     }
 
+    func resetSmoothing() {
+        previous = nil
+    }
+
     func estimate(_ image: CVPixelBuffer) throws -> Map {
         try VNImageRequestHandler(cvPixelBuffer: image, options: [:]).perform([request])
         for result in request.results ?? [] {

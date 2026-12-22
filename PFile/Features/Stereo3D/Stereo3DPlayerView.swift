@@ -5,6 +5,7 @@ import SwiftUI
 struct Stereo3DPlayerView: View {
     let viewModel: Stereo3DPlayerViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -41,6 +42,18 @@ struct Stereo3DPlayerView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear { viewModel.start() }
         .onDisappear { viewModel.stop() }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .background:
+                viewModel.suspendPlaybackForBackground()
+            case .active:
+                viewModel.resumePlaybackAfterBackgroundIfNeeded()
+            case .inactive:
+                break
+            @unknown default:
+                break
+            }
+        }
     }
 
     private var controls: some View {

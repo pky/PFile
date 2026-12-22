@@ -28,6 +28,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var setupTask: Task<Void, Never>?
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var hasPlayed = false
+    @ObservationIgnored private var backgroundPlaybackIntent: Bool?
 
     init(item: DirectoryItem, connection: RemoteConnection, smbClientManager: SMBClientManager) {
         self.item = item
@@ -70,6 +71,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func stopPlayback() {
         setupTask?.cancel()
+        backgroundPlaybackIntent = nil
         renderer?.stop()
         renderer = nil
         controller?.tearDown()
@@ -85,9 +87,32 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func togglePlayback() {
-        guard let controller else { return }
+        guard backgroundPlaybackIntent == nil, let controller else { return }
         controller.togglePlayPause()
         if controller.isSeeking { renderer?.invalidateDepth() }
+        updatePlaybackIntent()
+    }
+
+    func suspendPlaybackForBackground() {
+        guard backgroundPlaybackIntent == nil else { return }
+        backgroundPlaybackIntent = controller?.intendsToPlay ?? wantsToPlay
+        renderer?.setSuspended(true)
+        wantsToPlay = false
+        controller?.pause()
+    }
+
+    func resumePlaybackAfterBackgroundIfNeeded() {
+        guard let shouldResume = backgroundPlaybackIntent else { return }
+        backgroundPlaybackIntent = nil
+        renderer?.setSuspended(false)
+        guard let controller else {
+            wantsToPlay = shouldResume
+            return
+        }
+        if shouldResume {
+            controller.play()
+            if controller.isSeeking { renderer?.invalidateDepth() }
+        }
         updatePlaybackIntent()
     }
 
@@ -148,6 +173,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         self.controller = controller
         attached = true
         connectCallbacks(controller: controller, renderer: renderer)
+        if backgroundPlaybackIntent != nil { controller.pause() }
         controller.load()
         try Task.checkCancellation()
 
@@ -159,6 +185,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         try Task.checkCancellation()
 
         renderer.configure(transform: transform, format: formats.first)
+        renderer.setSuspended(backgroundPlaybackIntent != nil)
         self.renderer = renderer
     }
 
