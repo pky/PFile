@@ -132,6 +132,7 @@ private struct DirectoryContentView: View {
     @State private var showSearchSheet = false
     @State private var deletionSession: DeletionSession?
     @State private var thumbnailChoiceItem: DirectoryItem?
+    @State private var stereo3DConversion: Stereo3DConversionViewModel?
     @State private var orientationContextID = UUID()
 
     var body: some View {
@@ -300,6 +301,11 @@ private struct DirectoryContentView: View {
                         viewModel.selectThumbnail(image, for: item)
                     }
                 )
+            }
+        }
+        .sheet(item: $stereo3DConversion) { conversion in
+            Stereo3DConversionView(viewModel: conversion) {
+                Task { await viewModel?.loadDirectory() }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -642,6 +648,15 @@ private struct DirectoryContentView: View {
                     thumbnailChoiceItem = item
                 } label: {
                     Label("サムネイルを選び直す", systemImage: "photo.on.rectangle.angled")
+                }
+                Button {
+                    guard stereo3DConversion == nil else { return }
+                    stereo3DConversion = Stereo3DConversionViewModel(
+                        sourcePath: item.path,
+                        fileRepository: viewModel.listRegistrationFileRepository
+                    )
+                } label: {
+                    Label("3D に変換", systemImage: "rectangle.split.2x1")
                 }
             }
         } else if item.isPDF {
