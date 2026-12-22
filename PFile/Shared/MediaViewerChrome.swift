@@ -117,6 +117,7 @@ struct MediaViewerTopBar: View {
     let showAirPlayButton: Bool
     let deletionMarked: Bool?
     let onToggleDeletionMark: (() -> Void)?
+    let isCompact: Bool
 
     init(
         title: String,
@@ -130,8 +131,10 @@ struct MediaViewerTopBar: View {
         showShareButton: Bool = false,
         showAirPlayButton: Bool = false,
         deletionMarked: Bool? = nil,
-        onToggleDeletionMark: (() -> Void)? = nil
+        onToggleDeletionMark: (() -> Void)? = nil,
+        isCompact: Bool = false
     ) {
+        self.isCompact = isCompact
         self.title = title
         self.onClose = onClose
         self.onReturnHome = onReturnHome
@@ -147,68 +150,37 @@ struct MediaViewerTopBar: View {
     }
 
     var body: some View {
-        HStack {
-            HStack(spacing: 8) {
-                MediaViewerIconButton(systemImage: "xmark", action: onClose)
-                if let onReturnHome {
-                    MediaViewerIconButton(systemImage: "house.fill", action: onReturnHome)
+        Group {
+            if isCompact {
+                // 狭い幅ではボタンだけで1行を使い切るので、タイトルは次の行に置く。
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        leadingButtons
+                        Spacer(minLength: 0)
+                        trailingButtons
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+
+                    titleText
+                        .padding(.horizontal, 12)
+                }
+            } else {
+                HStack {
+                    leadingButtons
+                        .padding(.leading, 16)
+                        .padding(.top, 8)
+
+                    Spacer()
+
+                    titleText
+                        .padding(.top, 8)
+
+                    trailingButtons
+                        .padding(.trailing, 16)
+                        .padding(.top, 8)
                 }
             }
-            .padding(.leading, 16)
-            .padding(.top, 8)
-
-            Spacer()
-
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.8))
-                .lineLimit(1)
-                .padding(.top, 8)
-
-            HStack(spacing: 8) {
-                if let onControlsToggle {
-                    MediaViewerLabeledButton(
-                        systemImage: "list.bullet",
-                        text: "ページ",
-                        action: onControlsToggle
-                    )
-                }
-                if let orientationLabel,
-                   let onOrientationToggle {
-                    MediaViewerLabeledButton(
-                        systemImage: "rotate.right.fill",
-                        text: orientationLabel,
-                        action: onOrientationToggle
-                    )
-                }
-                if let onAddToList {
-                    MediaViewerIconButton(systemImage: "text.badge.plus", action: onAddToList)
-                }
-                if let deletionMarked, let onToggleDeletionMark {
-                    MediaViewerIconButton(
-                        systemImage: deletionMarked ? "trash.fill" : "trash",
-                        foregroundColor: deletionMarked ? .red : .white,
-                        action: onToggleDeletionMark
-                    )
-                    .accessibilityLabel(deletionMarked ? "いらない印を外す" : "いらない")
-                }
-                if showShareButton, let shareURL {
-                    MediaViewerShareButton(url: shareURL)
-                }
-                if showAirPlayButton {
-                    MediaViewerAirPlayButton()
-                        .frame(width: 44, height: 44)
-                } else if onControlsToggle == nil,
-                          orientationLabel == nil,
-                          onAddToList == nil,
-                          (deletionMarked == nil || onToggleDeletionMark == nil),
-                          shareURL == nil {
-                    Color.clear
-                        .frame(width: 44, height: 44)
-                }
-            }
-            .padding(.trailing, 16)
-            .padding(.top, 8)
         }
         .background(
             LinearGradient(
@@ -217,6 +189,73 @@ struct MediaViewerTopBar: View {
                 endPoint: .bottom
             )
         )
+    }
+
+    private var buttonSpacing: CGFloat {
+        isCompact ? 4 : 8
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(.caption)
+            .foregroundStyle(.white.opacity(0.8))
+            .lineLimit(1)
+    }
+
+    private var leadingButtons: some View {
+        HStack(spacing: buttonSpacing) {
+            MediaViewerIconButton(systemImage: "xmark", action: onClose)
+            if let onReturnHome {
+                MediaViewerIconButton(systemImage: "house.fill", action: onReturnHome)
+            }
+        }
+    }
+
+    private var trailingButtons: some View {
+        HStack(spacing: buttonSpacing) {
+            if let onControlsToggle {
+                MediaViewerLabeledButton(
+                    systemImage: "list.bullet",
+                    text: "ページ",
+                    horizontalPadding: isCompact ? 8 : 12,
+                    action: onControlsToggle
+                )
+            }
+            if let orientationLabel,
+               let onOrientationToggle {
+                MediaViewerLabeledButton(
+                    systemImage: "rotate.right.fill",
+                    text: orientationLabel,
+                    horizontalPadding: isCompact ? 8 : 12,
+                    action: onOrientationToggle
+                )
+            }
+            if let onAddToList {
+                MediaViewerIconButton(systemImage: "text.badge.plus", action: onAddToList)
+            }
+            if let deletionMarked, let onToggleDeletionMark {
+                MediaViewerIconButton(
+                    systemImage: deletionMarked ? "trash.fill" : "trash",
+                    foregroundColor: deletionMarked ? .red : .white,
+                    action: onToggleDeletionMark
+                )
+                .accessibilityLabel(deletionMarked ? "いらない印を外す" : "いらない")
+            }
+            if showShareButton, let shareURL {
+                MediaViewerShareButton(url: shareURL)
+            }
+            if showAirPlayButton {
+                MediaViewerAirPlayButton()
+                    .frame(width: 44, height: 44)
+            } else if onControlsToggle == nil,
+                      orientationLabel == nil,
+                      onAddToList == nil,
+                      (deletionMarked == nil || onToggleDeletionMark == nil),
+                      shareURL == nil {
+                Color.clear
+                    .frame(width: 44, height: 44)
+            }
+        }
     }
 }
 
@@ -275,6 +314,7 @@ struct MediaViewerAirPlayButton: UIViewRepresentable {
 
 struct MediaViewerClockOverlay: View {
     let isControlsVisible: Bool
+    var controlsTopInset: CGFloat = 58
     @State private var now = Date()
 
     private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
@@ -292,7 +332,7 @@ struct MediaViewerClockOverlay: View {
                     .background(.black.opacity(0.45))
                     .clipShape(Capsule())
             }
-            .padding(.top, isControlsVisible ? 58 : 12)
+            .padding(.top, isControlsVisible ? controlsTopInset : 12)
             .padding(.trailing, 16)
             Spacer()
         }
@@ -321,6 +361,7 @@ struct MediaViewerIconButton: View {
 struct MediaViewerLabeledButton: View {
     let systemImage: String
     let text: String
+    var horizontalPadding: CGFloat = 12
     let action: () -> Void
 
     var body: some View {
@@ -332,7 +373,7 @@ struct MediaViewerLabeledButton: View {
                     .font(.caption.weight(.semibold))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, horizontalPadding)
             .frame(height: 36)
             .background(.black.opacity(0.4))
             .clipShape(Capsule())
@@ -449,6 +490,7 @@ struct MediaViewerVideoControls<VolumeControl: View>: View {
     let onSeekChanged: (Double) -> Void
     let onSeekEnded: () -> Void
     let onToggleMute: () -> Void
+    let isCompact: Bool
     let volumeControl: VolumeControl
 
     init(
@@ -467,8 +509,10 @@ struct MediaViewerVideoControls<VolumeControl: View>: View {
         onSeekChanged: @escaping (Double) -> Void,
         onSeekEnded: @escaping () -> Void,
         onToggleMute: @escaping () -> Void,
+        isCompact: Bool = false,
         @ViewBuilder volumeControl: () -> VolumeControl
     ) {
+        self.isCompact = isCompact
         self.isPlaying = isPlaying
         self.isMuted = isMuted
         self.progress = progress
@@ -490,7 +534,7 @@ struct MediaViewerVideoControls<VolumeControl: View>: View {
     var body: some View {
         MediaViewerBottomPanel {
             VStack(spacing: 16) {
-                HStack(spacing: 36) {
+                HStack(spacing: isCompact ? 20 : 36) {
                     videoControlButton(systemImage: "gobackward.60", action: onSkipBackwardLong)
                     videoControlButton(systemImage: "gobackward.10", action: onSkipBackwardShort)
                     Button(action: onPlayPause) {
@@ -739,6 +783,8 @@ struct MediaVideoScreen<Renderer: View>: View {
                 ? min(max(displayPositionSeconds / durationSeconds, 0), 1)
                 : progress
             let effectiveShareURL = showShareButton ? shareURL : nil
+            // 縦向きの iPhone では上部バーと再生ボタン列が固定幅のままだと画面からはみ出す。
+            let isCompact = proxy.size.width < 500
 
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -747,7 +793,10 @@ struct MediaVideoScreen<Renderer: View>: View {
                     .offset(x: slideOffsetX)
 
                 if showClock {
-                    MediaViewerClockOverlay(isControlsVisible: showControls)
+                    MediaViewerClockOverlay(
+                        isControlsVisible: showControls,
+                        controlsTopInset: isCompact ? 80 : 58
+                    )
                 }
 
                 if !showControls {
@@ -787,7 +836,8 @@ struct MediaVideoScreen<Renderer: View>: View {
                         showShareButton: effectiveShareURL != nil,
                         showAirPlayButton: showAirPlayButton,
                         deletionMarked: deletionMarked,
-                        onToggleDeletionMark: onToggleDeletionMark
+                        onToggleDeletionMark: onToggleDeletionMark,
+                        isCompact: isCompact
                     )
 
                     Spacer()
@@ -841,7 +891,8 @@ struct MediaVideoScreen<Renderer: View>: View {
                         onToggleMute: {
                             onToggleMute()
                             resetHideTimer()
-                        }
+                        },
+                        isCompact: isCompact
                     ) {
                         MediaViewerVolumeControl()
                     }
