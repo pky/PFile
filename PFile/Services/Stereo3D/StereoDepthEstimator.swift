@@ -25,8 +25,12 @@ final class StereoDepthEstimator {
     private let request: VNCoreMLRequest
     private var previous: Map?
 
+    static var modelURL: URL? {
+        Bundle.main.url(forResource: "DepthAnythingV2SmallF16", withExtension: "mlmodelc")
+    }
+
     init() throws {
-        guard let url = Bundle.main.url(forResource: "DepthAnythingV2SmallF16", withExtension: "mlmodelc") else {
+        guard let url = Self.modelURL else {
             throw Stereo3DConversionError.modelUnavailable
         }
         let configuration = MLModelConfiguration()

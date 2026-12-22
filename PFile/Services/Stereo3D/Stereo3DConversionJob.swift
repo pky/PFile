@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum Stereo3DFileNaming {
@@ -5,10 +6,14 @@ enum Stereo3DFileNaming {
         (sourceName as NSString).deletingPathExtension + "_3D.mp4"
     }
 
-    static func temporaryUploadName(for outputName: String, token: String) -> String {
-        let name = ".\(outputName).\(token).part"
+    static func temporaryUploadName(for outputName: String) -> String {
+        let normalizedOutputName = outputName.precomposedStringWithCanonicalMapping
+        let name = ".\(normalizedOutputName).part"
         // SMB が送信前に NFC に正規化するため、正規化後のバイト数で上限を判定する。
-        return name.precomposedStringWithCanonicalMapping.utf8.count <= 255 ? name : ".\(token).part"
+        guard name.utf8.count > 255 else { return name }
+        let digest = SHA256.hash(data: Data(normalizedOutputName.utf8))
+        let prefix = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        return ".\(prefix).part"
     }
 }
 
@@ -35,18 +40,15 @@ final class Stereo3DConversionJob {
     private let fileRepository: any FileRepository
     private let converter: any StereoVideoConverting
     private let workDirectory: URL
-    private let makeToken: () -> String
 
     init(
         fileRepository: any FileRepository,
         converter: any StereoVideoConverting,
-        workDirectory: URL,
-        makeToken: @escaping () -> String = { UUID().uuidString }
+        workDirectory: URL
     ) {
         self.fileRepository = fileRepository
         self.converter = converter
         self.workDirectory = workDirectory
-        self.makeToken = makeToken
     }
 
     func run(sourcePath: String, onPhase: @escaping (Stereo3DConversionPhase) -> Void) async throws -> String {
@@ -75,11 +77,17 @@ final class Stereo3DConversionJob {
 
         try Task.checkCancellation()
 
-        let temporaryName = Stereo3DFileNaming.temporaryUploadName(for: outputName, token: makeToken())
+        let temporaryName = Stereo3DFileNaming.temporaryUploadName(for: outputName)
         let temporaryPath = parent.appendingPathComponent(temporaryName)
 
         onPhase(.uploading)
         try await checkOutputIsAvailable(at: outputPath)
+        let temporaryFileExists = try await fileRepository.fileExists(at: temporaryPath)
+        try Task.checkCancellation()
+        if temporaryFileExists {
+            try? await fileRepository.delete(at: temporaryPath)
+        }
+        try Task.checkCancellation()
         do {
             try await fileRepository.upload(from: output, to: temporaryPath, progress: nil)
             try await checkOutputIsAvailable(at: outputPath)

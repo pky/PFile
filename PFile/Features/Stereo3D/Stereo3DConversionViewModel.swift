@@ -38,9 +38,23 @@ final class Stereo3DConversionViewModel: Identifiable {
             }
 
             do {
-                let workDirectory = FileManager.default.temporaryDirectory
+                try Task.checkCancellation()
+                let pathExtension = (sourcePath as NSString).pathExtension.lowercased()
+                guard ["mp4", "m4v", "mov"].contains(pathExtension) else {
+                    throw Stereo3DConversionError.unsupportedFormat
+                }
+                guard StereoDepthEstimator.modelURL != nil else {
+                    throw Stereo3DConversionError.modelUnavailable
+                }
+
+                let fileManager = FileManager.default
+                let workDirectory = fileManager.temporaryDirectory
                     .appendingPathComponent("Stereo3D", isDirectory: true)
-                try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
+                try fileManager.createDirectory(at: workDirectory, withIntermediateDirectories: true)
+                // 変換シートの表示中はほかの操作ができないため、同時に動く変換は1つだけ。
+                for item in try fileManager.contentsOfDirectory(at: workDirectory, includingPropertiesForKeys: nil) {
+                    try fileManager.removeItem(at: item)
+                }
                 let job = Stereo3DConversionJob(
                     fileRepository: fileRepository,
                     converter: StereoVideoConverter(),

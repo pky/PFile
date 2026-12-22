@@ -40,7 +40,8 @@ struct StereoVideoConverter: StereoVideoConverting {
         reader.add(video)
 
         let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
-        let (size, transform) = try await videoTrack.load(.naturalSize, .preferredTransform)
+        let (size, transform, formats) = try await videoTrack.load(.naturalSize, .preferredTransform, .formatDescriptions)
+        let geometry = Self.sourceGeometry(naturalSize: size, format: formats.first)
         let duration = try await asset.load(.duration).seconds
         let channelCount: Int
         if let audioTrack,
@@ -74,7 +75,10 @@ struct StereoVideoConverter: StereoVideoConverting {
         }
 
         let estimator = try StereoDepthEstimator()
-        let renderer = try StereoFrameRenderer(size: size, transform: transform)
+        let renderer = try StereoFrameRenderer(
+            size: geometry.size, cleanAperture: geometry.cleanAperture,
+            transform: transform, pixelAspectRatio: geometry.pixelAspectRatio
+        )
         try Task.checkCancellation()
         let movie = try MovieWriter(
             output: output, renderer: renderer, audioChannels: audio == nil ? nil : channelCount
@@ -103,6 +107,31 @@ struct StereoVideoConverter: StereoVideoConverting {
             try Task.checkCancellation()
             throw error
         }
+    }
+
+    private static func sourceGeometry(
+        naturalSize: CGSize, format: CMFormatDescription?
+    ) -> (size: CGSize, cleanAperture: CGRect?, pixelAspectRatio: CGFloat) {
+        guard let format,
+              let ratio = CMFormatDescriptionGetExtension(
+                format, extensionKey: kCMFormatDescriptionExtension_PixelAspectRatio
+              ) as? [String: NSNumber],
+              let horizontal = ratio[kCMFormatDescriptionKey_PixelAspectRatioHorizontalSpacing as String]?.doubleValue,
+              let vertical = ratio[kCMFormatDescriptionKey_PixelAspectRatioVerticalSpacing as String]?.doubleValue,
+              horizontal.isFinite, vertical.isFinite, horizontal > 0, vertical > 0, horizontal != vertical else {
+            return (naturalSize, nil, 1)
+        }
+
+        let pixelAspectRatio = CGFloat(horizontal / vertical)
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        guard pixelAspectRatio.isFinite, pixelAspectRatio > 0, dimensions.width > 0, dimensions.height > 0 else {
+            return (naturalSize, nil, 1)
+        }
+        // naturalSize は画素アスペクト比を反映している場合があるため、補正は符号化サイズに適用する。
+        let size = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
+        let encodedBounds = CGRect(origin: .zero, size: size)
+        let aperture = CMVideoFormatDescriptionGetCleanAperture(format, originIsAtTopLeft: true)
+        return (size, !aperture.isEmpty && encodedBounds.contains(aperture) ? aperture : nil, pixelAspectRatio)
     }
 
     private func write(

@@ -17,8 +17,9 @@ final class StereoFrameRenderer {
     private var uprightBuffer: CVPixelBuffer?
     private var depthTexture: (any MTLTexture)?
 
-    init(size: CGSize, transform: CGAffineTransform) throws {
-        let bounds = CGRect(origin: .zero, size: size).applying(transform)
+    init(size: CGSize, cleanAperture: CGRect?, transform preferredTransform: CGAffineTransform, pixelAspectRatio: CGFloat) throws {
+        let transform = CGAffineTransform(scaleX: pixelAspectRatio, y: 1).concatenating(preferredTransform)
+        let bounds = (cleanAperture ?? CGRect(origin: .zero, size: size)).applying(transform)
         guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0,
               transform.a * transform.d != transform.b * transform.c else {
             throw Stereo3DConversionError.unsupportedFormat
@@ -61,7 +62,8 @@ final class StereoFrameRenderer {
     }
 
     func upright(_ source: CVPixelBuffer) throws -> CVPixelBuffer {
-        if transform.isIdentity, CVPixelBufferGetWidth(source) == eyeWidth,
+        if transform.isIdentity, uprightBounds == CGRect(origin: .zero, size: sourceSize),
+           CVPixelBufferGetWidth(source) == eyeWidth,
            CVPixelBufferGetHeight(source) == eyeHeight {
             return source
         }
