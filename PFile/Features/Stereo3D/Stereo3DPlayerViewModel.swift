@@ -26,7 +26,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var controller: AVPlayerVideoController?
     @ObservationIgnored private var client: SMB2Manager?
     @ObservationIgnored private var setupTask: Task<Void, Never>?
-    @ObservationIgnored private var previousRemoteMode: OrientationMode?
+    @ObservationIgnored private var isActive = false
     @ObservationIgnored private var hasPlayed = false
 
     init(item: DirectoryItem, connection: RemoteConnection, smbClientManager: SMBClientManager) {
@@ -40,11 +40,9 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func start() {
-        guard previousRemoteMode == nil else { return }
-        let orientation = OrientationService.shared
-        previousRemoteMode = orientation.mode(for: .remote)
-        orientation.activate(.remote, contextID: sessionID)
-        orientation.setMode(.landscape, for: .remote)
+        guard !isActive else { return }
+        isActive = true
+        OrientationService.shared.activate(fixed: .landscape, contextID: sessionID)
         UIApplication.shared.isIdleTimerDisabled = true
 
         guard StereoDepthEstimator.modelURL != nil else {
@@ -64,11 +62,9 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func stop() {
         stopPlayback()
-        guard let previousRemoteMode else { return }
-        let orientation = OrientationService.shared
-        orientation.setMode(previousRemoteMode, for: .remote)
-        orientation.deactivate(contextID: sessionID)
-        self.previousRemoteMode = nil
+        guard isActive else { return }
+        isActive = false
+        OrientationService.shared.deactivate(contextID: sessionID)
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -137,8 +133,6 @@ final class Stereo3DPlayerViewModel: Identifiable {
         try await SMB2OperationGate.runAsync {
             try await client.connectShare(name: share)
         }
-        // AMSMB2 はタイムアウト後も libsmb2 のコールバックが解放済みの待機データを参照するため、接続後はタイムアウトさせない。
-        client.timeout = 0
         try Task.checkCancellation()
         let path = try await Self.resolvePath(client: client, path: item.path)
         let fileSize = try await resolveFileSize(client: client, path: path)
