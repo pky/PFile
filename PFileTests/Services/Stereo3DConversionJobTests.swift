@@ -69,7 +69,7 @@ struct Stereo3DConversionJobTests {
             let outputPath = try await fixture.run()
 
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .delete(fixture.temporaryPath), .upload(fixture.temporaryPath),
+                .deleteFile(fixture.parent, fixture.temporaryName), .upload(fixture.temporaryPath),
                 .exists(fixture.outputPath), .rename(fixture.temporaryPath, fixture.outputName)
             ])
             #expect(outputPath == fixture.outputPath)
@@ -86,7 +86,24 @@ struct Stereo3DConversionJobTests {
             }
 
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(fixture.temporaryPath), .exists(fixture.outputPath), .delete(fixture.temporaryPath)
+                .upload(fixture.temporaryPath), .exists(fixture.outputPath),
+                .deleteFile(fixture.parent, fixture.temporaryName)
+            ])
+        }
+    }
+
+    @Test("親フォルダがルートでリネーム直前に出力が現れたら、ルートと仮ファイル名を指定して削除する")
+    func run_outputExistsBeforeRenameDeletesTemporaryFileInRoot() async throws {
+        try await withFixture(parent: "/") { fixture in
+            fixture.repository.outputAppearsOnCheck = 3
+
+            await #expect(throws: fixture.outputAlreadyExists) {
+                try await fixture.run()
+            }
+
+            #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
+                .upload(fixture.temporaryPath), .exists(fixture.outputPath),
+                .deleteFile("/", fixture.temporaryName)
             ])
         }
     }
@@ -103,7 +120,7 @@ struct Stereo3DConversionJobTests {
             }
 
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(fixture.temporaryPath), .delete(fixture.temporaryPath)
+                .upload(fixture.temporaryPath), .deleteFile(fixture.parent, fixture.temporaryName)
             ])
         }
     }
@@ -119,7 +136,8 @@ struct Stereo3DConversionJobTests {
 
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
                 .upload(fixture.temporaryPath), .exists(fixture.outputPath),
-                .rename(fixture.temporaryPath, fixture.outputName), .delete(fixture.temporaryPath)
+                .rename(fixture.temporaryPath, fixture.outputName),
+                .deleteFile(fixture.parent, fixture.temporaryName)
             ])
         }
     }
@@ -145,7 +163,7 @@ struct Stereo3DConversionJobTests {
             }
 
             #expect(fixture.repository.calls == fixture.callsBeforeUpload + [
-                .upload(fixture.temporaryPath), .delete(fixture.temporaryPath)
+                .upload(fixture.temporaryPath), .deleteFile(fixture.parent, fixture.temporaryName)
             ])
         }
     }
@@ -201,6 +219,7 @@ struct Stereo3DConversionJobTests {
         defer {
             #expect(!fixture.repository.calls.contains(.upload(fixture.outputPath)))
             #expect(!fixture.repository.calls.contains(.delete(fixture.outputPath)))
+            #expect(!fixture.repository.calls.contains(.deleteFile(fixture.parent, fixture.outputName)))
             let contents = try? FileManager.default.contentsOfDirectory(atPath: fixture.workDirectory.path)
             #expect(contents?.isEmpty == true)
             try? FileManager.default.removeItem(at: fixture.workDirectory)
@@ -211,19 +230,23 @@ struct Stereo3DConversionJobTests {
 
 @MainActor
 private final class Fixture {
+    let parent: String
     let sourcePath: String
     let outputPath: String
     let temporaryPath: String
+    let temporaryName: String
     let outputName = "a_3D.mp4"
     let workDirectory: URL
     let repository: RecordingRepository
     private(set) var lastPhase: (phase: Stereo3DConversionPhase, precedingCall: RecordingRepository.Call?)?
 
     init(parent: String) throws {
+        self.parent = parent
         let parentPrefix = parent == "/" ? "/" : parent + "/"
         sourcePath = parentPrefix + "a.mkv"
         outputPath = parentPrefix + outputName
-        temporaryPath = parentPrefix + Stereo3DFileNaming.temporaryUploadName(for: outputName)
+        temporaryName = Stereo3DFileNaming.temporaryUploadName(for: outputName)
+        temporaryPath = parentPrefix + temporaryName
         workDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         repository = RecordingRepository(
             workDirectory: workDirectory,
@@ -272,6 +295,7 @@ private final class RecordingRepository: FileRepository {
         case upload(String)
         case rename(String, String)
         case delete(String)
+        case deleteFile(String, String)
     }
 
     static let downloadedData = Data([1])
@@ -332,7 +356,7 @@ private final class RecordingRepository: FileRepository {
 
     func delete(at path: String) async throws {
         calls.append(.delete(path))
-        if let deleteError { throw deleteError }
+        throw unexpectedCall("delete(at:)")
     }
 
     func listDirectory(at path: String) async throws -> [DirectoryItem] {
@@ -344,7 +368,8 @@ private final class RecordingRepository: FileRepository {
     }
 
     func deleteFile(inDirectory directoryPath: String, rawName: String) async throws {
-        throw unexpectedCall("deleteFile")
+        calls.append(.deleteFile(directoryPath, rawName))
+        if let deleteError { throw deleteError }
     }
 
     func move(from sourcePath: String, to destinationPath: String) async throws {
