@@ -8,6 +8,9 @@ struct WatchHistoryListView: View {
     var onReturnHome: (() async -> Void)? = nil
     @State private var viewModel: WatchHistoryListViewModel?
     @State private var selectedRoute: MediaViewerRoute?
+#if !targetEnvironment(simulator)
+    @State private var stereo3DPlayer: Stereo3DPlayerViewModel?
+#endif
 
     var body: some View {
         Group {
@@ -43,22 +46,24 @@ struct WatchHistoryListView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .playbackHistoryDidChange)) { notification in
-            guard isActive, let viewModel else { return }
             let changedSourceID = notification.userInfo?["sourceID"] as? String
-            guard changedSourceID == nil || changedSourceID == sourceID else { return }
-            Task {
-                await viewModel.load(sourceID: sourceID)
-            }
+            guard isActive, sourceID == nil || changedSourceID == nil || changedSourceID == sourceID else { return }
+            reloadHistory()
         }
-        .fullScreenCover(item: $selectedRoute, onDismiss: {
-            guard let viewModel else { return }
-            Task {
-                await viewModel.load(sourceID: sourceID)
-            }
-        }) { route in
+        .fullScreenCover(item: $selectedRoute, onDismiss: reloadHistory) { route in
             MediaViewerContainerView(route: route, onReturnHome: onReturnHome)
                 .environment(\.appEnvironment, appEnvironment)
         }
+#if !targetEnvironment(simulator)
+        .fullScreenCover(item: $stereo3DPlayer, onDismiss: reloadHistory) { player in
+            Stereo3DPlayerView(viewModel: player)
+        }
+#endif
+    }
+
+    private func reloadHistory() {
+        guard let viewModel else { return }
+        Task { await viewModel.load(sourceID: sourceID) }
     }
 
     // MARK: - Toolbar
@@ -130,18 +135,12 @@ struct WatchHistoryListView: View {
         let showDetail = appEnvironment.viewPreferences.viewMode == .listDetail
         List {
             ForEach(viewModel.histories) { history in
-                Button {
-                    openHistory(history, viewModel: viewModel)
-                } label: {
+                historyButton(history, viewModel: viewModel) {
                     HistoryRowView(
                         history: history,
                         thumbnail: viewModel.thumbnail(for: history),
                         showDetail: showDetail
                     )
-                }
-                .foregroundStyle(.primary)
-                .task(id: history.id) {
-                    await viewModel.loadThumbnail(for: history)
                 }
             }
             .onDelete { indexSet in
@@ -163,16 +162,12 @@ struct WatchHistoryListView: View {
         ScrollView {
             LazyVGrid(columns: gridItems, spacing: 8) {
                 ForEach(viewModel.histories) { history in
-                    Button { openHistory(history, viewModel: viewModel) } label: {
+                    historyButton(history, viewModel: viewModel) {
                         historyGridCell(
                             history: history,
                             thumbnail: viewModel.thumbnail(for: history),
                             viewMode: appEnvironment.viewPreferences.viewMode
                         )
-                    }
-                    .foregroundStyle(.primary)
-                    .task(id: history.id) {
-                        await viewModel.loadThumbnail(for: history)
                     }
                 }
             }
@@ -180,6 +175,40 @@ struct WatchHistoryListView: View {
         }
         .overlay { emptyOverlay(isEmpty: viewModel.histories.isEmpty && !viewModel.isLoading) }
         .refreshable { await viewModel.load(sourceID: sourceID) }
+    }
+
+    @ViewBuilder
+    private func historyButton<Content: View>(
+        _ history: WatchHistory,
+        viewModel: WatchHistoryListViewModel,
+        @ViewBuilder label: () -> Content
+    ) -> some View {
+        let button = Button {
+            openHistory(history, viewModel: viewModel)
+        } label: {
+            label()
+        }
+        .foregroundStyle(.primary)
+        .task(id: history.id) {
+            await viewModel.loadThumbnail(for: history)
+        }
+#if !targetEnvironment(simulator)
+        if let connection = viewModel.sourceConnection(for: history),
+           connection.serviceType == .smb,
+           Stereo3DPlayerViewModel.supports(history.fileName) {
+            button.contextMenu {
+                Button {
+                    openStereo3DHistory(history, connection: connection, viewModel: viewModel)
+                } label: {
+                    Label("3D で再生", systemImage: "eyeglasses")
+                }
+            }
+        } else {
+            button
+        }
+#else
+        button
+#endif
     }
 
     @ViewBuilder
@@ -296,6 +325,28 @@ struct WatchHistoryListView: View {
             selectedRoute = MediaViewerPageSource.history(resolvedHistory)?.route(for: resolvedHistory)
         }
     }
+
+#if !targetEnvironment(simulator)
+    private func openStereo3DHistory(
+        _ history: WatchHistory,
+        connection: RemoteConnection,
+        viewModel: WatchHistoryListViewModel
+    ) {
+        Task {
+            let resolvedHistory = await viewModel.resolvePlayableHistory(
+                history,
+                smbClientManager: appEnvironment.smbClientManager
+            )
+            stereo3DPlayer = Stereo3DPlayerViewModel(
+                item: resolvedHistory.toDirectoryItem(),
+                connection: connection,
+                smbClientManager: appEnvironment.smbClientManager,
+                startPositionSeconds: resolvedHistory.lastPositionSeconds,
+                playbackHistoryService: appEnvironment.playbackHistoryService
+            )
+        }
+    }
+#endif
 }
 
 // MARK: - HistoryRowView

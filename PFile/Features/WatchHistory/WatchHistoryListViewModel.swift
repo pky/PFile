@@ -158,7 +158,7 @@ final class WatchHistoryListViewModel {
         return .photoLibrary
     }
 
-    private func sourceConnection(for history: WatchHistory) -> RemoteConnection? {
+    func sourceConnection(for history: WatchHistory) -> RemoteConnection? {
         if let connection = history.connection {
             return connection
         }

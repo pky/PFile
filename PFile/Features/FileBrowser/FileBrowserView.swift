@@ -654,9 +654,16 @@ private struct DirectoryContentView: View {
 #if !targetEnvironment(simulator)
                 if Stereo3DPlayerViewModel.supports(item.name) {
                     Button {
-                        stereo3DPlayer = Stereo3DPlayerViewModel(
-                            item: item, connection: connection, smbClientManager: appEnvironment.smbClientManager
-                        )
+                        Task {
+                            let startPosition = await videoStartPosition(for: item)
+                            stereo3DPlayer = Stereo3DPlayerViewModel(
+                                item: item,
+                                connection: connection,
+                                smbClientManager: appEnvironment.smbClientManager,
+                                startPositionSeconds: startPosition,
+                                playbackHistoryService: appEnvironment.playbackHistoryService
+                            )
+                        }
                     } label: {
                         Label("3D で再生", systemImage: "eyeglasses")
                     }
@@ -695,15 +702,7 @@ private struct DirectoryContentView: View {
 
     private func openVideo(_ item: DirectoryItem, pageItems: [DirectoryItem]) {
         Task {
-            let resumePlayback = UserDefaults.standard.object(forKey: "Settings.resumePlayback") as? Bool ?? true
-            var startPosition: Double = 0
-            if resumePlayback {
-                startPosition = (try? await appEnvironment.watchHistoryRepository.fetchLastPosition(
-                    sourceID: source.id,
-                    filePath: item.path,
-                    fileId: item.fileId
-                )) ?? 0
-            }
+            let startPosition = await videoStartPosition(for: item)
             let pageSource = MediaViewerPageSource(
                 source: source,
                 items: pageItems,
@@ -714,6 +713,16 @@ private struct DirectoryContentView: View {
             )
             selectedRoute = pageSource.route(for: item)
         }
+    }
+
+    private func videoStartPosition(for item: DirectoryItem) async -> Double {
+        let resumePlayback = UserDefaults.standard.object(forKey: "Settings.resumePlayback") as? Bool ?? true
+        guard resumePlayback else { return 0 }
+        return (try? await appEnvironment.watchHistoryRepository.fetchLastPosition(
+            sourceID: source.id,
+            filePath: item.path,
+            fileId: item.fileId
+        )) ?? 0
     }
 
     // MARK: - Overlay

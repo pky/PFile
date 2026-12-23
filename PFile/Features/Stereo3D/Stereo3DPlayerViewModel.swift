@@ -14,7 +14,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private(set) var wantsToPlay = true
     private(set) var showsControls = false
     private(set) var duration = 0.0
-    private(set) var position = 0.0
+    private(set) var position: Double
     private var scrubPosition: Double?
     /// 左右の映像を内側へ寄せる量（片目幅に対する割合）。ゴーグルごとに合う値が違うので保存する。
     private(set) var eyeShift = UserDefaults.standard.object(forKey: Stereo3DPlayerViewModel.eyeShiftKey) as? Double ?? 0.139
@@ -27,8 +27,11 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private let item: DirectoryItem
     private let connection: RemoteConnection
     private let smbClientManager: SMBClientManager
+    private let startPositionSeconds: Double
+    private let playbackHistoryService: PlaybackHistoryService
     @ObservationIgnored private let sessionID = UUID()
     @ObservationIgnored private var controller: AVPlayerVideoController?
+    @ObservationIgnored private var historySaveTask: Task<Void, Never>?
     @ObservationIgnored private var client: SMB2Manager?
     @ObservationIgnored private var setupTask: Task<Void, Never>?
     @ObservationIgnored private var isActive = false
@@ -37,10 +40,19 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var hideControlsTask: Task<Void, Never>?
     @ObservationIgnored private var isAdjustingEyeShift = false
 
-    init(item: DirectoryItem, connection: RemoteConnection, smbClientManager: SMBClientManager) {
+    init(
+        item: DirectoryItem,
+        connection: RemoteConnection,
+        smbClientManager: SMBClientManager,
+        startPositionSeconds: Double,
+        playbackHistoryService: PlaybackHistoryService
+    ) {
         self.item = item
         self.connection = connection
         self.smbClientManager = smbClientManager
+        self.startPositionSeconds = startPositionSeconds
+        self.playbackHistoryService = playbackHistoryService
+        self.position = startPositionSeconds
     }
 
     static func supports(_ name: String) -> Bool {
@@ -77,6 +89,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func stopPlayback() {
+        savePlaybackProgress()
+        hasPlayed = false
         setupTask?.cancel()
         hideControlsTask?.cancel()
         hideControlsTask = nil
@@ -119,10 +133,30 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func suspendPlaybackForBackground() {
         guard backgroundPlaybackIntent == nil else { return }
+        savePlaybackProgress()
         backgroundPlaybackIntent = controller?.intendsToPlay ?? wantsToPlay
         renderer?.setSuspended(true)
         wantsToPlay = false
         controller?.pause()
+    }
+
+    private func savePlaybackProgress() {
+        guard hasPlayed, let controller else { return }
+        let position = controller.isSeeking ? controller.fallbackPositionSeconds : self.position
+        let duration = self.duration
+        let previousSave = historySaveTask
+        historySaveTask = Task { [playbackHistoryService, connection, item] in
+            // サムネイル取得を待つ間に次の保存が先に完了するのを防ぐ。
+            await previousSave?.value
+            await playbackHistoryService.saveProgress(
+                source: .remote(connection.id),
+                connection: connection,
+                item: item,
+                currentPositionSeconds: position,
+                durationSeconds: duration,
+                thumbnailData: nil
+            )
+        }
     }
 
     func resumePlaybackAfterBackgroundIfNeeded() {
@@ -204,7 +238,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let id = sessionID.uuidString
         let dataSource = SMBByteRangeDataSource(client: client, path: path, fileSize: fileSize, ownerID: id)
         let controller = AVPlayerVideoController(
-            dataSource: dataSource, contentType: contentType, fileName: item.name, startPositionSeconds: 0,
+            dataSource: dataSource, contentType: contentType, fileName: item.name,
+            startPositionSeconds: startPositionSeconds,
             ownerID: id, mediaID: id, videoOutput: videoOutput
         )
         self.client = client
