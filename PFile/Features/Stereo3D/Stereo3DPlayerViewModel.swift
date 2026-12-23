@@ -1,7 +1,9 @@
 #if !targetEnvironment(simulator)
 import AMSMB2
 import AVFoundation
+import CoreMotion
 import Observation
+import simd
 import UIKit
 
 @MainActor
@@ -13,6 +15,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private(set) var isBuffering = false
     private(set) var wantsToPlay = true
     private(set) var showsControls = false
+    private(set) var closeRequested = false
     private(set) var duration = 0.0
     private(set) var position: Double
     private var scrubPosition: Double?
@@ -29,6 +32,9 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private let smbClientManager: SMBClientManager
     private let startPositionSeconds: Double
     private let playbackHistoryService: PlaybackHistoryService
+    let headGestureMenu = HeadGestureMenu()
+    @ObservationIgnored private let motionManager = CMMotionManager()
+    @ObservationIgnored private var motionSession: UUID?
     @ObservationIgnored private let sessionID = UUID()
     @ObservationIgnored private var controller: AVPlayerVideoController?
     @ObservationIgnored private var historySaveTask: Task<Void, Never>?
@@ -62,6 +68,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
     func start() {
         guard !isActive else { return }
         isActive = true
+        hasFrame = false
+        closeRequested = false
         OrientationService.shared.activate(fixed: .landscape, contextID: sessionID)
         UIApplication.shared.isIdleTimerDisabled = true
 
@@ -88,7 +96,14 @@ final class Stereo3DPlayerViewModel: Identifiable {
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
-    func stopPlayback() {
+    func closePlayback() {
+        guard !closeRequested else { return }
+        stopPlayback()
+        closeRequested = true
+    }
+
+    private func stopPlayback() {
+        stopHeadMotion()
         savePlaybackProgress()
         hasPlayed = false
         setupTask?.cancel()
@@ -107,6 +122,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func toggleControls() {
         showsControls.toggle()
+        if showsControls { headGestureMenu.close() }
         scheduleControlsHide()
     }
 
@@ -133,6 +149,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func suspendPlaybackForBackground() {
         guard backgroundPlaybackIntent == nil else { return }
+        stopHeadMotion()
         savePlaybackProgress()
         backgroundPlaybackIntent = controller?.intendsToPlay ?? wantsToPlay
         renderer?.setSuspended(true)
@@ -163,6 +180,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         guard let shouldResume = backgroundPlaybackIntent else { return }
         backgroundPlaybackIntent = nil
         renderer?.setSuspended(false)
+        startHeadMotionIfNeeded()
         guard let controller else {
             wantsToPlay = shouldResume
             return
@@ -261,6 +279,65 @@ final class Stereo3DPlayerViewModel: Identifiable {
         renderer.eyeShift = Float(eyeShift)
         renderer.setSuspended(backgroundPlaybackIntent != nil)
         self.renderer = renderer
+        startHeadMotionIfNeeded()
+    }
+
+    private func startHeadMotionIfNeeded() {
+        guard isActive, renderer != nil, backgroundPlaybackIntent == nil,
+              motionSession == nil, motionManager.isDeviceMotionAvailable else { return }
+
+        let session = UUID()
+        motionSession = session
+        motionManager.deviceMotionUpdateInterval = 1.0 / 60
+        motionManager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] motion, _ in
+            guard let motion else { return }
+            MainActor.assumeIsolated {
+                // 停止後にキューに残っていたサンプルを、新しい受け取りに混ぜない。
+                guard let self, self.motionSession == session else { return }
+                self.updateHeadGesture(motion)
+            }
+        }
+    }
+
+    private func stopHeadMotion() {
+        motionSession = nil
+        motionManager.stopDeviceMotionUpdates()
+        headGestureMenu.reset()
+    }
+
+    private func updateHeadGesture(_ motion: CMDeviceMotion) {
+        guard hasFrame, !showsControls else { return }
+        let scene = UIApplication.shared.connectedScenes
+            .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene
+        let right: SIMD3<Double>
+        let up: SIMD3<Double>
+        switch scene?.interfaceOrientation {
+        case .landscapeRight:
+            right = [0, -1, 0]
+            up = [1, 0, 0]
+        case .landscapeLeft:
+            right = [0, 1, 0]
+            up = [-1, 0, 0]
+        default:
+            headGestureMenu.close()
+            return
+        }
+
+        let q = motion.attitude.quaternion
+        let attitude = simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w)
+        switch headGestureMenu.update(attitude: attitude, screenRight: right, screenUp: up, time: motion.timestamp) {
+        case .back: seekByHeadGesture(-10)
+        case .togglePlayback: togglePlayback()
+        case .forward: seekByHeadGesture(10)
+        case .closeVideo: closePlayback()
+        case nil: break
+        }
+    }
+
+    private func seekByHeadGesture(_ offset: Double) {
+        guard let controller else { return }
+        let base = controller.isSeeking ? controller.fallbackPositionSeconds : displayedPosition
+        seek(to: base + offset)
     }
 
     private func connectCallbacks(controller: AVPlayerVideoController, renderer: Stereo3DRealtimeRenderer) {

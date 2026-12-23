@@ -24,10 +24,17 @@ struct Stereo3DPlayerView: View {
             if let error = viewModel.errorMessage {
                 VStack(spacing: 16) {
                     Text(error).multilineTextAlignment(.center)
-                    Button("閉じる", action: close)
+                    Button("閉じる", action: viewModel.closePlayback)
                 }
                 .padding()
             } else {
+                HeadGestureMenuView(menu: viewModel.headGestureMenu, eyeShift: viewModel.eyeShift) {
+                    (
+                        viewModel.wantsToPlay,
+                        Self.timeLabel(viewModel.displayedPosition),
+                        Self.timeLabel(viewModel.duration)
+                    )
+                }
                 if !viewModel.hasFrame || viewModel.isBuffering {
                     ProgressView("読み込み中")
                         .allowsHitTesting(false)
@@ -42,6 +49,9 @@ struct Stereo3DPlayerView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear { viewModel.start() }
         .onDisappear { viewModel.stop() }
+        .onChange(of: viewModel.closeRequested) { _, requested in
+            if requested { dismiss() }
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .background:
@@ -59,7 +69,7 @@ struct Stereo3DPlayerView: View {
     private var controls: some View {
         VStack {
             HStack {
-                Button(action: close) {
+                Button(action: viewModel.closePlayback) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title)
                 }
@@ -106,11 +116,6 @@ struct Stereo3DPlayerView: View {
             }
         }
         .padding(20)
-    }
-
-    private func close() {
-        viewModel.stopPlayback()
-        dismiss()
     }
 
     private static func timeLabel(_ seconds: Double) -> String {
