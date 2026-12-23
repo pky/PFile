@@ -36,32 +36,27 @@ kernel void stereo3DSynthesize(
     // 右目は右へ移して、全体を画面の奥に置く（非交差視差）。左右の差は最大で片目幅の 6%。
     float direction = position.x < eyeWidth ? 1.0f : -1.0f;
     float gain = 0.03f * width;
-    int radius = int(ceil(gain)) + 1;
+    // 手前の物の外側では、隣り合う画素の移った先の間隔をこの倍率までに抑える。
+    float maxStretch = 2.0f;
+    // 移ってくる画素は x から direction 側の gain 以内にある。その奥行きを持ち上げる手前の物は、
+    // さらに gain / (maxStretch - 1) 以内にある。
+    int reach = int(ceil(gain * (1.0f + 1.0f / (maxStretch - 1.0f)))) + 1;
 
-    // 移ってくる画素は x から direction 側にしかないので、その側だけを探す。
-    // 奥行きは移す前の画素で読む。同じ位置に複数が移るときは手前を選ぶ。
-    // 隣り合う画素の移った先の間は面としてつなぎ、奥行きがゆるく変わる面に隙間の筋を作らない。
-    // どの面も移ってこない位置（手前の物の陰から見える部分）は、手前の物より必ず外側にあるので、
-    // 元の映像の同じ位置（x）にある背景で埋める。
-    float hitDepth = -1.0f;
+    // 隣り合う画素の移った先の間は面としてつなぐ。手前の物の陰から見える部分には映像がないので、
+    // 手前の物に近い背景ほど奥行きを持ち上げ、背景をなだらかに引き伸ばして覆う。
+    // 遠い側から x へ向かって調べ、同じ位置に複数が移るときは最後に見つかる手前の面を選ぶ。
     float sourceX = x;
-    float d = float(depth.sample(linearClamp, float2((x - direction) / width, v)).r);
-    float landing = gain * (d - 1.0f) - 1.0f; // x から direction 側へ測った、移った先の位置
-    for (int i = 0; i <= radius; i++) {
-        float nextDepth = float(depth.sample(linearClamp, float2((x + direction * float(i)) / width, v)).r);
-        float nextLanding = float(i) + gain * (nextDepth - 1.0f);
-        float stretch = nextLanding - landing;
-        // 2.5 倍を超えて引き伸ばされる所は面の続きではなく、手前と奥の境目とみなしてつながない。
-        if (landing <= 0.0f && nextLanding > 0.0f && stretch <= 2.5f) {
-            float t = -landing / stretch;
-            float depthAtHit = mix(d, nextDepth, t);
-            if (depthAtHit > hitDepth) {
-                hitDepth = depthAtHit;
-                sourceX = x + direction * (float(i) - 1.0f + t);
-            }
+    float nextLanding = 0.0f; // x から direction 側へ測った、移った先の位置
+    for (int i = reach; i >= 0; i--) {
+        float d = float(depth.sample(linearClamp, float2((x + direction * float(i)) / width, v)).r);
+        float landing = float(i) + gain * (d - 1.0f);
+        if (i < reach) {
+            landing = max(landing, nextLanding - maxStretch);
         }
-        d = nextDepth;
-        landing = nextLanding;
+        if (landing <= 0.0f && nextLanding > 0.0f) {
+            sourceX = x + direction * (float(i) - landing / (nextLanding - landing));
+        }
+        nextLanding = landing;
     }
     output.write(input.sample(linearClamp, float2(sourceX / width, v)), position);
 }
