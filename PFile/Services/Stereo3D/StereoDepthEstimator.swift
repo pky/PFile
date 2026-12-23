@@ -1,3 +1,4 @@
+import Accelerate
 import CoreML
 import CoreVideo
 import Vision
@@ -76,10 +77,33 @@ final class StereoDepthEstimator {
         for index in map.values.indices {
             let depth = map.values[index]
             let normalized = depth.isFinite && range.isFinite && range > 0 ? (depth - minimum) / range : 0.5
-            map.values[index] = prior.map { normalized * 0.6 + $0[index] * 0.4 } ?? normalized
+            // 物が動いて奥行きが大きく変わった画素は平均せず、輪郭が前のフレームの位置に残らないようにする。
+            map.values[index] = prior.map { abs(normalized - $0[index]) < 0.1 ? normalized * 0.6 + $0[index] * 0.4 : normalized }
+                ?? normalized
         }
         previous = map
-        return map
+        return Self.widenNear(map)
+    }
+
+    /// 奥行きの境目を手前の側へ横に広げ、輪郭の色の画素が手前の物と一緒に動くようにする。
+    private static func widenNear(_ map: Map) -> Map {
+        var widened = map
+        var source = map.values
+        source.withUnsafeMutableBytes { input in
+            widened.values.withUnsafeMutableBytes { output in
+                let rowBytes = map.width * MemoryLayout<Float>.stride
+                var inputBuffer = vImage_Buffer(
+                    data: input.baseAddress, height: vImagePixelCount(map.height),
+                    width: vImagePixelCount(map.width), rowBytes: rowBytes
+                )
+                var outputBuffer = vImage_Buffer(
+                    data: output.baseAddress, height: vImagePixelCount(map.height),
+                    width: vImagePixelCount(map.width), rowBytes: rowBytes
+                )
+                _ = vImageMax_PlanarF(&inputBuffer, &outputBuffer, nil, 0, 0, 1, 5, vImage_Flags(kvImageNoFlags))
+            }
+        }
+        return widened
     }
 
     private static func read(_ buffer: CVPixelBuffer) -> Map? {

@@ -43,15 +43,22 @@ kernel void stereo3DSynthesize(
     float hitDepth = -1.0f;
     float sourceX = x;
     float minDepth = 2.0f;
+    float previousDepth = float(depth.sample(linearClamp, float2((x - direction * 2.0f) / width, v)).r);
+    float d = float(depth.sample(linearClamp, float2((x - direction) / width, v)).r);
     for (int i = -1; i <= radius; i++) {
         float candidate = x + direction * float(i);
-        float d = float(depth.sample(linearClamp, float2(candidate / width, v)).r);
+        float nextDepth = float(depth.sample(linearClamp, float2((candidate + direction) / width, v)).r);
         minDepth = min(minDepth, d);
         float landing = candidate + direction * gain * (d - 1.0f);
-        if (abs(landing - x) <= 0.5f && d > hitDepth) {
+        // 奥行きの境目の途中にある画素は、両隣との間に穴ができて、背景の中に筋として孤立する。
+        // そうした画素は移す元に使わず、背景で埋める。
+        bool isolated = gain * (d - previousDepth) > 1.0f && gain * (nextDepth - d) > 1.0f;
+        if (!isolated && abs(landing - x) <= 0.5f && d > hitDepth) {
             hitDepth = d;
             sourceX = x - direction * gain * (d - 1.0f);
         }
+        previousDepth = d;
+        d = nextDepth;
     }
     // どの画素も移ってこない位置（手前の物の陰から見える部分）は、近くの奥の画素で埋める。
     if (hitDepth < 0.0f) {
