@@ -16,8 +16,13 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private(set) var duration = 0.0
     private(set) var position = 0.0
     private var scrubPosition: Double?
+    /// 左右の映像を内側へ寄せる量（片目幅に対する割合）。ゴーグルごとに合う値が違うので保存する。
+    private(set) var eyeShift = UserDefaults.standard.object(forKey: Stereo3DPlayerViewModel.eyeShiftKey) as? Double ?? 0.135
 
     var displayedPosition: Double { scrubPosition ?? position }
+
+    static let eyeShiftRange = 0.0...0.25
+    private static let eyeShiftKey = "stereo3D.eyeShift"
 
     private let item: DirectoryItem
     private let connection: RemoteConnection
@@ -30,6 +35,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var hasPlayed = false
     @ObservationIgnored private var backgroundPlaybackIntent: Bool?
     @ObservationIgnored private var hideControlsTask: Task<Void, Never>?
+    @ObservationIgnored private var isAdjustingEyeShift = false
 
     init(item: DirectoryItem, connection: RemoteConnection, smbClientManager: SMBClientManager) {
         self.item = item
@@ -102,7 +108,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private func scheduleControlsHide() {
         hideControlsTask?.cancel()
         hideControlsTask = nil
-        guard showsControls, wantsToPlay, scrubPosition == nil else { return }
+        guard showsControls, wantsToPlay, scrubPosition == nil, !isAdjustingEyeShift else { return }
         hideControlsTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled, let self else { return }
@@ -151,6 +157,18 @@ final class Stereo3DPlayerViewModel: Identifiable {
             seek(to: seconds)
             scheduleControlsHide()
         }
+    }
+
+    func setEyeShift(_ value: Double) {
+        eyeShift = min(max(value, Self.eyeShiftRange.lowerBound), Self.eyeShiftRange.upperBound)
+        UserDefaults.standard.set(eyeShift, forKey: Self.eyeShiftKey)
+        renderer?.eyeShift = Float(eyeShift)
+        scheduleControlsHide()
+    }
+
+    func setAdjustingEyeShift(_ editing: Bool) {
+        isAdjustingEyeShift = editing
+        scheduleControlsHide()
     }
 
     private func seek(to seconds: Double) {
@@ -205,6 +223,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         try Task.checkCancellation()
 
         renderer.configure(transform: transform, format: formats.first)
+        renderer.eyeShift = Float(eyeShift)
         renderer.setSuspended(backgroundPlaybackIntent != nil)
         self.renderer = renderer
     }

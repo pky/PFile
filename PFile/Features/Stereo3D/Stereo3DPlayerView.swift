@@ -68,6 +68,19 @@ struct Stereo3DPlayerView: View {
             }
             Spacer()
             if viewModel.hasFrame {
+                HStack(spacing: 12) {
+                    Text("左右の寄せ")
+                    Slider(
+                        value: Binding(get: { viewModel.eyeShift }, set: viewModel.setEyeShift),
+                        in: Stereo3DPlayerViewModel.eyeShiftRange,
+                        onEditingChanged: viewModel.setAdjustingEyeShift
+                    )
+                    .accessibilityLabel("左右の映像を内側へ寄せる量")
+                    Text("\(Int((viewModel.eyeShift * 100).rounded()))%")
+                }
+                .monospacedDigit()
+                .padding(12)
+                .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
                 let upperBound = viewModel.duration > 0 ? viewModel.duration : 1
                 HStack(spacing: 12) {
                     Button {

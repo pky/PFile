@@ -171,6 +171,11 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
     private var measurementTask: Task<Void, Never>?
     private var counts = FrameCounts()
 
+    /// 左右の映像を内側へ寄せる量（片目幅に対する割合）。変えたら一時停止中でも描き直す。
+    var eyeShift: Float = 0.135 {
+        didSet { needsPresentation = true }
+    }
+
     var canReadFrames: (() -> Bool)?
     var isPlaybackPaused: (() -> Bool)?
     var onDrawableAttached: (() -> Void)?
@@ -335,9 +340,11 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
                 }
             }
             guard let stereoTexture else { return }
+            var eyeShift = eyeShift
             try encode(presentPipeline, on: command, output: drawable.texture) { encoder in
                 encoder.setTexture(stereoTexture, index: 0)
                 encoder.setTexture(drawable.texture, index: 1)
+                encoder.setBytes(&eyeShift, length: MemoryLayout.size(ofValue: eyeShift), index: 0)
             }
             renderInputs = (buffer, sourceBacking)
             if generation != nil { depthInFlight = true }
