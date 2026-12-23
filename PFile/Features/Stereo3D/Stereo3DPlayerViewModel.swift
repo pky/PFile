@@ -29,6 +29,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var hasPlayed = false
     @ObservationIgnored private var backgroundPlaybackIntent: Bool?
+    @ObservationIgnored private var hideControlsTask: Task<Void, Never>?
 
     init(item: DirectoryItem, connection: RemoteConnection, smbClientManager: SMBClientManager) {
         self.item = item
@@ -71,6 +72,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func stopPlayback() {
         setupTask?.cancel()
+        hideControlsTask?.cancel()
+        hideControlsTask = nil
         backgroundPlaybackIntent = nil
         renderer?.stop()
         renderer = nil
@@ -84,6 +87,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func toggleControls() {
         showsControls.toggle()
+        scheduleControlsHide()
     }
 
     func togglePlayback() {
@@ -91,6 +95,20 @@ final class Stereo3DPlayerViewModel: Identifiable {
         controller.togglePlayPause()
         if controller.isSeeking { renderer?.invalidateDepth() }
         updatePlaybackIntent()
+        scheduleControlsHide()
+    }
+
+    /// 操作部は左右の目に同じ位置で重なり立体視を妨げるため、再生中は操作が止まって3秒で隠す。
+    private func scheduleControlsHide() {
+        hideControlsTask?.cancel()
+        hideControlsTask = nil
+        guard showsControls, wantsToPlay, scrubPosition == nil else { return }
+        hideControlsTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            self.hideControlsTask = nil
+            self.showsControls = false
+        }
     }
 
     func suspendPlaybackForBackground() {
@@ -123,6 +141,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
             scrubPosition = nil
             seek(to: target)
         }
+        scheduleControlsHide()
     }
 
     func setSeekPosition(_ seconds: Double) {
@@ -130,6 +149,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
             scrubPosition = seconds
         } else {
             seek(to: seconds)
+            scheduleControlsHide()
         }
     }
 
