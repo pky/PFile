@@ -32,35 +32,37 @@ kernel void stereo3DSynthesize(
     float width = float(eyeWidth);
     float x = float(position.x % eyeWidth) + 0.5f;
     float v = (float(position.y) + 0.5f) / float(output.get_height());
-    // 元の画素は x + direction * gain * (d - 0.5) へ移す。左目は手前ほど右、右目は手前ほど左（交差視差）。
+    // 元の画素は x + direction * gain * (d - 1) へ移す。一番手前（d = 1）は動かさず、奥ほど左目は左、
+    // 右目は右へ移して、全体を画面の奥に置く（非交差視差）。左右の差は最大で片目幅の 6%。
     float direction = position.x < eyeWidth ? 1.0f : -1.0f;
-    float gain = 0.015f * width;
-    int radius = int(ceil(gain * 0.5f)) + 1;
+    float gain = 0.03f * width;
+    int radius = int(ceil(gain)) + 1;
 
+    // 移ってくる画素は x から direction 側にしかないので、その側だけを探す。
     // 奥行きは移す前の画素で読む。同じ位置に複数が移るときは手前を選ぶ。
     float hitDepth = -1.0f;
     float sourceX = x;
     float minDepth = 2.0f;
-    for (int i = -radius; i <= radius; i++) {
-        float candidate = x + float(i);
+    for (int i = -1; i <= radius; i++) {
+        float candidate = x + direction * float(i);
         float d = float(depth.sample(linearClamp, float2(candidate / width, v)).r);
         minDepth = min(minDepth, d);
-        float landing = candidate + direction * gain * (d - 0.5f);
+        float landing = candidate + direction * gain * (d - 1.0f);
         if (abs(landing - x) <= 0.5f && d > hitDepth) {
             hitDepth = d;
-            sourceX = x - direction * gain * (d - 0.5f);
+            sourceX = x - direction * gain * (d - 1.0f);
         }
     }
     // どの画素も移ってこない位置（手前の物の陰から見える部分）は、近くの奥の画素で埋める。
     if (hitDepth < 0.0f) {
         float nearest = INFINITY;
-        for (int i = -radius; i <= radius; i++) {
-            float candidate = x + float(i);
+        for (int i = -1; i <= radius; i++) {
+            float candidate = x + direction * float(i);
             float d = float(depth.sample(linearClamp, float2(candidate / width, v)).r);
             if (d > minDepth + 0.05f) {
                 continue;
             }
-            float error = abs(candidate + direction * gain * (d - 0.5f) - x);
+            float error = abs(candidate + direction * gain * (d - 1.0f) - x);
             if (error < nearest) {
                 nearest = error;
                 sourceX = candidate;
@@ -80,16 +82,16 @@ kernel void stereo3DPresent(
         return;
     }
     float2 stereoSize = float2(stereo.get_width(), stereo.get_height());
-    float scale = min(size.x / stereoSize.x, size.y / stereoSize.y);
-    float2 fittedSize = stereoSize * scale;
-    float2 uv = (float2(position) + 0.5f - (size - fittedSize) * 0.5f) / fittedSize;
-    if (any(uv < 0.0f) || any(uv >= 1.0f)) {
-        drawable.write(half4(0.0h, 0.0h, 0.0h, 1.0h), position);
-        return;
-    }
-    // 縮小時に左右の映像が中央の境界で混ざらないようにする。
-    float eye = uv.x < 0.5f ? 0.0f : 0.5f;
-    float halfTexel = 0.5f / stereoSize.x;
-    uv.x = clamp(uv.x, eye + halfTexel, eye + 0.5f - halfTexel);
+    // 画面の左半分に左目、右半分に右目を、それぞれの領域を埋めるように拡大して中央を切り抜く。
+    float2 regionSize = float2(size.x * 0.5f, size.y);
+    float2 eyeSize = float2(stereoSize.x * 0.5f, stereoSize.y);
+    float scale = max(regionSize.x / eyeSize.x, regionSize.y / eyeSize.y);
+    float eye = float(position.x) < regionSize.x ? 0.0f : 1.0f;
+    float2 local = float2(float(position.x) - eye * regionSize.x, float(position.y)) + 0.5f;
+    float2 eyeUV = (local - regionSize * 0.5f) / (eyeSize * scale) + 0.5f;
+    // 左右の映像が中央の境界で混ざらないようにする。
+    float halfTexel = 0.5f / eyeSize.x;
+    eyeUV.x = clamp(eyeUV.x, halfTexel, 1.0f - halfTexel);
+    float2 uv = float2((eye + eyeUV.x) * 0.5f, eyeUV.y);
     drawable.write(half4(stereo.sample(linearClamp, uv).rgb, 1.0h), position);
 }

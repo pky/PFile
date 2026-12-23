@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct StereoParallaxDirectionTests {
-    @Test("手前と奥の帯が左右の目で期待する方向にずれ、視差が片目幅の2%未満になる")
+    @Test("一番手前の帯は動かず、奥の帯は左目で左、右目で右へ片目幅の3%ずれる")
     func render_displacesBandInExpectedDirection() throws {
         try #require(MTLCreateSystemDefaultDevice() != nil, "視差の検証には Metal デバイスが必要")
 
@@ -15,7 +15,7 @@ struct StereoParallaxDirectionTests {
         let eyeHeight = 16
         let band = 468..<492
         let originalCenter = Double(band.lowerBound + band.upperBound - 1) / 2
-        let maximumShift = Double(eyeWidth) * 0.02
+        let farShift = Double(eyeWidth) * 0.03
         let renderer = try StereoFrameRenderer(
             size: CGSize(width: eyeWidth, height: eyeHeight),
             cleanAperture: nil, transform: .identity, pixelAspectRatio: 1
@@ -34,19 +34,17 @@ struct StereoParallaxDirectionTests {
             }
         }
 
-        for (bandDepth, distance, leftDirection) in [(Float(1), "手前", 1.0), (Float(0), "奥", -1.0)] {
+        for (bandDepth, distance, leftShift) in [(Float(1), "手前", 0.0), (Float(0), "奥", -farShift)] {
             let depth = StereoDepthEstimator.Map(width: eyeWidth, height: eyeHeight) { x, _ in
                 band.contains(x) ? bandDepth : 0
             }
             try renderer.render(source, depth: depth, to: output)
 
-            for (offset, eye, direction) in [(0, "左目", leftDirection), (eyeWidth, "右目", -leftDirection)] {
+            for (offset, eye, expected) in [(0, "左目", leftShift), (eyeWidth, "右目", -leftShift)] {
                 let centers = try bandCenters(in: output, eyeOffset: offset, eyeWidth: eyeWidth)
                 let shifts = centers.map { $0 - originalCenter }
-                #expect(shifts.allSatisfy { $0 * direction >= 1 },
-                        "\(distance)・\(eye)は期待する方向に1ピクセル以上ずれる。実測値 \(shifts)")
-                #expect(shifts.allSatisfy { abs($0) < maximumShift },
-                        "\(distance)・\(eye)のずれは片目幅の2%未満。実測値 \(shifts)")
+                #expect(shifts.allSatisfy { abs($0 - expected) < 1.5 },
+                        "\(distance)・\(eye)のずれは \(expected) ピクセル。実測値 \(shifts)")
             }
         }
     }
