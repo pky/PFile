@@ -172,7 +172,7 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
     private var counts = FrameCounts()
 
     /// 左右の映像を内側へ寄せる量（片目幅に対する割合）。変えたら一時停止中でも描き直す。
-    var eyeShift: Float = 0.135 {
+    var eyeShift: Float = 0.139 {
         didSet { needsPresentation = true }
     }
 

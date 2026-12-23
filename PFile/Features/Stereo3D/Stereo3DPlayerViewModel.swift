@@ -17,7 +17,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private(set) var position = 0.0
     private var scrubPosition: Double?
     /// 左右の映像を内側へ寄せる量（片目幅に対する割合）。ゴーグルごとに合う値が違うので保存する。
-    private(set) var eyeShift = UserDefaults.standard.object(forKey: Stereo3DPlayerViewModel.eyeShiftKey) as? Double ?? 0.135
+    private(set) var eyeShift = UserDefaults.standard.object(forKey: Stereo3DPlayerViewModel.eyeShiftKey) as? Double ?? 0.139
 
     var displayedPosition: Double { scrubPosition ?? position }
 
