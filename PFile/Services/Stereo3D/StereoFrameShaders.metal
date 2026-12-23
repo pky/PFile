@@ -88,6 +88,9 @@ kernel void stereo3DPresent(
     float scale = max(regionSize.x / eyeSize.x, regionSize.y / eyeSize.y);
     float eye = float(position.x) < regionSize.x ? 0.0f : 1.0f;
     float2 local = float2(float(position.x) - eye * regionSize.x, float(position.y)) + 0.5f;
+    // 半分の領域の中心はゴーグルのレンズの中心より外側にあるため、左目は右へ、右目は左へ
+    // 片目幅の13.5%ずつ寄せて、遠くの物を両目で重ねられる位置に置く。
+    local.x -= (1.0f - 2.0f * eye) * 0.135f * regionSize.x;
     float2 eyeUV = (local - regionSize * 0.5f) / (eyeSize * scale) + 0.5f;
     // 左右の映像が中央の境界で混ざらないようにする。
     float halfTexel = 0.5f / eyeSize.x;
