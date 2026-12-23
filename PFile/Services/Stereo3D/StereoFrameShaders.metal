@@ -40,41 +40,28 @@ kernel void stereo3DSynthesize(
 
     // 移ってくる画素は x から direction 側にしかないので、その側だけを探す。
     // 奥行きは移す前の画素で読む。同じ位置に複数が移るときは手前を選ぶ。
+    // 隣り合う画素の移った先の間は面としてつなぎ、奥行きがゆるく変わる面に隙間の筋を作らない。
+    // どの面も移ってこない位置（手前の物の陰から見える部分）は、手前の物より必ず外側にあるので、
+    // 元の映像の同じ位置（x）にある背景で埋める。
     float hitDepth = -1.0f;
     float sourceX = x;
-    float minDepth = 2.0f;
-    float previousDepth = float(depth.sample(linearClamp, float2((x - direction * 2.0f) / width, v)).r);
     float d = float(depth.sample(linearClamp, float2((x - direction) / width, v)).r);
-    for (int i = -1; i <= radius; i++) {
-        float candidate = x + direction * float(i);
-        float nextDepth = float(depth.sample(linearClamp, float2((candidate + direction) / width, v)).r);
-        minDepth = min(minDepth, d);
-        float landing = candidate + direction * gain * (d - 1.0f);
-        // 奥行きの境目の途中にある画素は、両隣との間に穴ができて、背景の中に筋として孤立する。
-        // そうした画素は移す元に使わず、背景で埋める。
-        bool isolated = gain * (d - previousDepth) > 1.0f && gain * (nextDepth - d) > 1.0f;
-        if (!isolated && abs(landing - x) <= 0.5f && d > hitDepth) {
-            hitDepth = d;
-            sourceX = x - direction * gain * (d - 1.0f);
+    float landing = gain * (d - 1.0f) - 1.0f; // x から direction 側へ測った、移った先の位置
+    for (int i = 0; i <= radius; i++) {
+        float nextDepth = float(depth.sample(linearClamp, float2((x + direction * float(i)) / width, v)).r);
+        float nextLanding = float(i) + gain * (nextDepth - 1.0f);
+        float stretch = nextLanding - landing;
+        // 2.5 倍を超えて引き伸ばされる所は面の続きではなく、手前と奥の境目とみなしてつながない。
+        if (landing <= 0.0f && nextLanding > 0.0f && stretch <= 2.5f) {
+            float t = -landing / stretch;
+            float depthAtHit = mix(d, nextDepth, t);
+            if (depthAtHit > hitDepth) {
+                hitDepth = depthAtHit;
+                sourceX = x + direction * (float(i) - 1.0f + t);
+            }
         }
-        previousDepth = d;
         d = nextDepth;
-    }
-    // どの画素も移ってこない位置（手前の物の陰から見える部分）は、近くの奥の画素で埋める。
-    if (hitDepth < 0.0f) {
-        float nearest = INFINITY;
-        for (int i = -1; i <= radius; i++) {
-            float candidate = x + direction * float(i);
-            float d = float(depth.sample(linearClamp, float2(candidate / width, v)).r);
-            if (d > minDepth + 0.05f) {
-                continue;
-            }
-            float error = abs(candidate + direction * gain * (d - 1.0f) - x);
-            if (error < nearest) {
-                nearest = error;
-                sourceX = candidate;
-            }
-        }
+        landing = nextLanding;
     }
     output.write(input.sample(linearClamp, float2(sourceX / width, v)), position);
 }
