@@ -1,4 +1,7 @@
 import SwiftUI
+#if !targetEnvironment(simulator)
+import SwiftData
+#endif
 
 struct WatchHistoryListView: View {
 
@@ -198,7 +201,7 @@ struct WatchHistoryListView: View {
            Stereo3DPlayerViewModel.supports(history.fileName) {
             button.contextMenu {
                 Button {
-                    openStereo3DHistory(history, connection: connection, viewModel: viewModel)
+                    openStereo3DHistory(history, viewModel: viewModel)
                 } label: {
                     Label("3D で再生", systemImage: "eyeglasses")
                 }
@@ -329,22 +332,38 @@ struct WatchHistoryListView: View {
 #if !targetEnvironment(simulator)
     private func openStereo3DHistory(
         _ history: WatchHistory,
-        connection: RemoteConnection,
         viewModel: WatchHistoryListViewModel
     ) {
-        Task {
-            let resolvedHistory = await viewModel.resolvePlayableHistory(
-                history,
-                smbClientManager: appEnvironment.smbClientManager
-            )
-            stereo3DPlayer = Stereo3DPlayerViewModel(
-                item: resolvedHistory.toDirectoryItem(),
+        let manager = appEnvironment.smbClientManager
+        let entries = viewModel.histories.compactMap { video -> (UUID, Stereo3DPlayerViewModel.PlaybackResolver)? in
+            guard Stereo3DPlayerViewModel.supports(video.fileName),
+                  let connection = viewModel.sourceConnection(for: video),
+                  connection.serviceType == .smb else { return nil }
+            let fallback = Stereo3DPlayerViewModel.Playback(
+                item: video.toDirectoryItem(),
                 connection: connection,
-                smbClientManager: appEnvironment.smbClientManager,
-                startPositionSeconds: resolvedHistory.lastPositionSeconds,
-                playbackHistoryService: appEnvironment.playbackHistoryService
+                startPosition: video.lastPositionSeconds,
+                resumesPlayback: true
             )
+            return (video.id, {
+                guard !video.isDeleted, video.modelContext != nil else { return fallback }
+                let resolved = await viewModel.resolvePlayableHistory(video, smbClientManager: manager)
+                guard !resolved.isDeleted, resolved.modelContext != nil else { return fallback }
+                return Stereo3DPlayerViewModel.Playback(
+                    item: resolved.toDirectoryItem(),
+                    connection: connection,
+                    startPosition: resolved.lastPositionSeconds,
+                    resumesPlayback: true
+                )
+            })
         }
+        guard let index = entries.firstIndex(where: { $0.0 == history.id }) else { return }
+        stereo3DPlayer = Stereo3DPlayerViewModel(
+            playlist: entries.map { $0.1 },
+            startingAt: index,
+            smbClientManager: manager,
+            playbackHistoryService: appEnvironment.playbackHistoryService
+        )
     }
 #endif
 }

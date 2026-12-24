@@ -9,6 +9,15 @@ import UIKit
 @MainActor
 @Observable
 final class Stereo3DPlayerViewModel: Identifiable {
+    struct Playback {
+        let item: DirectoryItem
+        let connection: RemoteConnection
+        let startPosition: Double
+        let resumesPlayback: Bool
+    }
+
+    typealias PlaybackResolver = @MainActor () async -> Playback
+
     private(set) var renderer: Stereo3DRealtimeRenderer?
     private(set) var errorMessage: String?
     private(set) var hasFrame = false
@@ -17,7 +26,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private(set) var showsControls = false
     private(set) var closeRequested = false
     private(set) var duration = 0.0
-    private(set) var position: Double
+    private(set) var position = 0.0
     private var scrubPosition: Double?
     /// 左右の映像を内側へ寄せる量（片目幅に対する割合）。ゴーグルごとに合う値が違うので保存する。
     private(set) var eyeShift = UserDefaults.standard.object(forKey: Stereo3DPlayerViewModel.eyeShiftKey) as? Double ?? 0.139
@@ -27,15 +36,17 @@ final class Stereo3DPlayerViewModel: Identifiable {
     static let eyeShiftRange = 0.0...0.25
     private static let eyeShiftKey = "stereo3D.eyeShift"
 
-    private let item: DirectoryItem
-    private let connection: RemoteConnection
+    private let playlist: [PlaybackResolver]
     private let smbClientManager: SMBClientManager
-    private let startPositionSeconds: Double
     private let playbackHistoryService: PlaybackHistoryService
     let headGestureMenu = HeadGestureMenu()
     @ObservationIgnored private let motionManager = CMMotionManager()
     @ObservationIgnored private var motionSession: UUID?
     @ObservationIgnored private let sessionID = UUID()
+    @ObservationIgnored private var playlistIndex: Int
+    @ObservationIgnored private var resumePositions: [Int: Double] = [:]
+    @ObservationIgnored private var playback: Playback?
+    @ObservationIgnored private var playbackID: UUID?
     @ObservationIgnored private var controller: AVPlayerVideoController?
     @ObservationIgnored private var historySaveTask: Task<Void, Never>?
     @ObservationIgnored private var client: SMB2Manager?
@@ -47,18 +58,15 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var isAdjustingEyeShift = false
 
     init(
-        item: DirectoryItem,
-        connection: RemoteConnection,
+        playlist: [PlaybackResolver],
+        startingAt index: Int,
         smbClientManager: SMBClientManager,
-        startPositionSeconds: Double,
         playbackHistoryService: PlaybackHistoryService
     ) {
-        self.item = item
-        self.connection = connection
+        self.playlist = playlist
+        self.playlistIndex = index
         self.smbClientManager = smbClientManager
-        self.startPositionSeconds = startPositionSeconds
         self.playbackHistoryService = playbackHistoryService
-        self.position = startPositionSeconds
     }
 
     static func supports(_ name: String) -> Bool {
@@ -68,21 +76,47 @@ final class Stereo3DPlayerViewModel: Identifiable {
     func start() {
         guard !isActive else { return }
         isActive = true
-        hasFrame = false
         closeRequested = false
         OrientationService.shared.activate(fixed: .landscape, contextID: sessionID)
         UIApplication.shared.isIdleTimerDisabled = true
+        if backgroundPlaybackIntent == nil { startPlayback() }
+    }
+
+    private func startPlayback() {
+        position = 0
+        duration = 0
+        scrubPosition = nil
+        hasPlayed = false
+        wantsToPlay = true
+        isBuffering = false
+        hasFrame = false
+        showsControls = false
+        isAdjustingEyeShift = false
+        errorMessage = nil
 
         guard StereoDepthEstimator.modelURL != nil else {
-            errorMessage = "奥行き推定のモデルが入っていません"
+            fail("3D 再生に必要なデータがありません", allowsVideoSwitching: false)
             return
         }
+        updateMenuActions()
+        let index = playlistIndex
+        let resolve = playlist[index]
+        let id = UUID()
+        playbackID = id
         setupTask = Task {
-            defer { setupTask = nil }
+            defer {
+                if playbackID == id { setupTask = nil }
+            }
             do {
-                try await preparePlayback()
+                try Task.checkCancellation()
+                let playback = await resolve()
+                try Task.checkCancellation()
+                let startPosition = playback.resumesPlayback ? resumePositions[index] ?? playback.startPosition : 0
+                self.playback = playback
+                position = startPosition
+                try await preparePlayback(playback, startPosition: startPosition, id: id)
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, playbackID == id else { return }
                 fail("3D 再生を開始できませんでした")
             }
         }
@@ -90,6 +124,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func stop() {
         stopPlayback()
+        backgroundPlaybackIntent = nil
         guard isActive else { return }
         isActive = false
         OrientationService.shared.deactivate(contextID: sessionID)
@@ -98,22 +133,24 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     func closePlayback() {
         guard !closeRequested else { return }
-        stopPlayback()
         closeRequested = true
+        stopPlayback()
     }
 
     private func stopPlayback() {
         stopHeadMotion()
         savePlaybackProgress()
         hasPlayed = false
+        playbackID = nil
         setupTask?.cancel()
+        setupTask = nil
         hideControlsTask?.cancel()
         hideControlsTask = nil
-        backgroundPlaybackIntent = nil
         renderer?.stop()
         renderer = nil
         controller?.tearDown()
         controller = nil
+        playback = nil
         if let client {
             self.client = nil
             Self.disconnect(client)
@@ -121,6 +158,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func toggleControls() {
+        guard errorMessage == nil else { return }
         showsControls.toggle()
         if showsControls { headGestureMenu.close() }
         scheduleControlsHide()
@@ -148,19 +186,26 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func suspendPlaybackForBackground() {
-        guard backgroundPlaybackIntent == nil else { return }
+        guard !closeRequested, backgroundPlaybackIntent == nil else { return }
+        backgroundPlaybackIntent = controller?.intendsToPlay ?? wantsToPlay
+        if setupTask != nil {
+            stopPlayback()
+            return
+        }
         stopHeadMotion()
         savePlaybackProgress()
-        backgroundPlaybackIntent = controller?.intendsToPlay ?? wantsToPlay
         renderer?.setSuspended(true)
         wantsToPlay = false
         controller?.pause()
     }
 
     private func savePlaybackProgress() {
-        guard hasPlayed, let controller else { return }
+        guard hasPlayed, let controller, let playback else { return }
+        let (item, connection) = (playback.item, playback.connection)
         let position = controller.isSeeking ? controller.fallbackPositionSeconds : self.position
         let duration = self.duration
+        let safePosition = max(0, position)
+        resumePositions[playlistIndex] = duration > 0 && duration - safePosition <= 10 ? 0 : safePosition
         let previousSave = historySaveTask
         historySaveTask = Task { [playbackHistoryService, connection, item] in
             // サムネイル取得を待つ間に次の保存が先に完了するのを防ぐ。
@@ -179,10 +224,15 @@ final class Stereo3DPlayerViewModel: Identifiable {
     func resumePlaybackAfterBackgroundIfNeeded() {
         guard let shouldResume = backgroundPlaybackIntent else { return }
         backgroundPlaybackIntent = nil
+        guard isActive, !closeRequested else { return }
+        if errorMessage != nil {
+            startHeadMotionIfNeeded()
+            return
+        }
         renderer?.setSuspended(false)
         startHeadMotionIfNeeded()
         guard let controller else {
-            wantsToPlay = shouldResume
+            startPlayback()
             return
         }
         if shouldResume {
@@ -230,12 +280,15 @@ final class Stereo3DPlayerViewModel: Identifiable {
         controller.seek(toSeconds: position)
     }
 
-    private func preparePlayback() async throws {
+    private func preparePlayback(_ playback: Playback, startPosition: Double, id: UUID) async throws {
+        let item = playback.item
+        let connection = playback.connection
         let videoOutput = AVPlayerItemVideoOutput(
             pixelBufferAttributes: StereoFrameRenderer.bufferAttributes()
         )
         videoOutput.suppressesPlayerRendering = true
         let renderer = try Stereo3DRealtimeRenderer(videoOutput: videoOutput)
+        defer { if self.renderer !== renderer { renderer.stop() } }
         try await renderer.loadModel()
         try Task.checkCancellation()
 
@@ -250,21 +303,21 @@ final class Stereo3DPlayerViewModel: Identifiable {
         }
         try Task.checkCancellation()
         let path = try await Self.resolvePath(client: client, path: item.path)
-        let fileSize = try await resolveFileSize(client: client, path: path)
+        try Task.checkCancellation()
+        let fileSize = try await Self.resolveFileSize(item: item, client: client, path: path)
         try Task.checkCancellation()
 
-        let id = sessionID.uuidString
-        let dataSource = SMBByteRangeDataSource(client: client, path: path, fileSize: fileSize, ownerID: id)
+        let ownerID = id.uuidString
+        let dataSource = SMBByteRangeDataSource(client: client, path: path, fileSize: fileSize, ownerID: ownerID)
         let controller = AVPlayerVideoController(
-            dataSource: dataSource, contentType: contentType, fileName: item.name,
-            startPositionSeconds: startPositionSeconds,
-            ownerID: id, mediaID: id, videoOutput: videoOutput
+            dataSource: dataSource, contentType: Self.contentType(for: item), fileName: item.name,
+            startPositionSeconds: startPosition,
+            ownerID: ownerID, mediaID: ownerID, videoOutput: videoOutput
         )
         self.client = client
         self.controller = controller
         attached = true
-        connectCallbacks(controller: controller, renderer: renderer)
-        if backgroundPlaybackIntent != nil { controller.pause() }
+        connectCallbacks(controller: controller, renderer: renderer, id: id)
         controller.load()
         try Task.checkCancellation()
 
@@ -272,18 +325,18 @@ final class Stereo3DPlayerViewModel: Identifiable {
               let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw Stereo3DConversionError.unsupportedFormat
         }
+        try Task.checkCancellation()
         let (transform, formats) = try await track.load(.preferredTransform, .formatDescriptions)
         try Task.checkCancellation()
 
         renderer.configure(transform: transform, format: formats.first)
         renderer.eyeShift = Float(eyeShift)
-        renderer.setSuspended(backgroundPlaybackIntent != nil)
         self.renderer = renderer
         startHeadMotionIfNeeded()
     }
 
     private func startHeadMotionIfNeeded() {
-        guard isActive, renderer != nil, backgroundPlaybackIntent == nil,
+        guard isActive, !closeRequested, renderer != nil || errorMessage != nil, backgroundPlaybackIntent == nil,
               motionSession == nil, motionManager.isDeviceMotionAvailable else { return }
 
         let session = UUID()
@@ -306,7 +359,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     private func updateHeadGesture(_ motion: CMDeviceMotion) {
-        guard hasFrame, !showsControls else { return }
+        guard errorMessage != nil || (hasFrame && !showsControls) else { return }
         let scene = UIApplication.shared.connectedScenes
             .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene
         let right: SIMD3<Double>
@@ -326,12 +379,25 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let q = motion.attitude.quaternion
         let attitude = simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w)
         switch headGestureMenu.update(attitude: attitude, screenRight: right, screenUp: up, time: motion.timestamp) {
+        case .previousVideo: switchVideo(by: -1)
+        case .nextVideo: switchVideo(by: 1)
         case .back: seekByHeadGesture(-10)
         case .togglePlayback: togglePlayback()
         case .forward: seekByHeadGesture(10)
+        case .backMinute: seekByHeadGesture(-60)
+        case .forwardMinute: seekByHeadGesture(60)
         case .closeVideo: closePlayback()
-        case nil: break
+        case .closeMenu, nil: break
         }
+    }
+
+    private func switchVideo(by offset: Int) {
+        let next = playlistIndex + offset
+        guard isActive, !closeRequested, backgroundPlaybackIntent == nil,
+              hasFrame || errorMessage != nil, setupTask == nil, playlist.indices.contains(next) else { return }
+        stopPlayback()
+        playlistIndex = next
+        startPlayback()
     }
 
     private func seekByHeadGesture(_ offset: Double) {
@@ -340,21 +406,42 @@ final class Stereo3DPlayerViewModel: Identifiable {
         seek(to: base + offset)
     }
 
-    private func connectCallbacks(controller: AVPlayerVideoController, renderer: Stereo3DRealtimeRenderer) {
-        controller.onTimeChanged = { [weak self] seconds in self?.position = seconds }
-        controller.onDurationChanged = { [weak self] duration in self?.duration = duration }
-        controller.onBufferingChanged = { [weak self] buffering in self?.isBuffering = buffering }
+    private func connectCallbacks(controller: AVPlayerVideoController, renderer: Stereo3DRealtimeRenderer, id: UUID) {
+        controller.onTimeChanged = { [weak self] seconds in
+            guard let self, self.playbackID == id else { return }
+            self.position = seconds
+        }
+        controller.onDurationChanged = { [weak self] duration in
+            guard let self, self.playbackID == id else { return }
+            self.duration = duration
+        }
+        controller.onBufferingChanged = { [weak self] buffering in
+            guard let self, self.playbackID == id else { return }
+            self.isBuffering = buffering
+        }
         controller.onPlayingChanged = { [weak self] playing in
-            guard let self else { return }
+            guard let self, self.playbackID == id else { return }
             if playing { self.hasPlayed = true }
             self.updatePlaybackIntent()
         }
-        controller.onFailed = { [weak self] _ in self?.fail("動画を読み込めませんでした") }
+        controller.onFailed = { [weak self] _ in
+            guard let self, self.playbackID == id else { return }
+            self.fail("動画を読み込めませんでした")
+        }
         renderer.canReadFrames = { [weak controller] in controller?.isSeeking == false }
         renderer.isPlaybackPaused = { [weak controller] in controller?.isPaused == true }
-        renderer.onDrawableAttached = { [weak controller] in controller?.markDrawableReady() }
-        renderer.onFirstFrame = { [weak self] in self?.hasFrame = true }
-        renderer.onFailure = { [weak self] message in self?.fail(message) }
+        renderer.onDrawableAttached = { [weak self, weak controller] in
+            guard self?.playbackID == id else { return }
+            controller?.markDrawableReady()
+        }
+        renderer.onFirstFrame = { [weak self] in
+            guard let self, self.playbackID == id else { return }
+            self.hasFrame = true
+        }
+        renderer.onFailure = { [weak self] message in
+            guard let self, self.playbackID == id else { return }
+            self.fail(message)
+        }
     }
 
     private func updatePlaybackIntent() {
@@ -362,12 +449,28 @@ final class Stereo3DPlayerViewModel: Identifiable {
         renderer?.setMeasuring(hasPlayed && wantsToPlay)
     }
 
-    private func fail(_ message: String) {
-        errorMessage = message
-        stopPlayback()
+    private func updateMenuActions(allowsVideoSwitching: Bool = true) {
+        var disabled: Set<HeadGestureMenu.Action> = []
+        if errorMessage != nil {
+            disabled = [.togglePlayback, .back, .forward, .backMinute, .forwardMinute]
+        }
+        if !allowsVideoSwitching || playlistIndex == playlist.startIndex {
+            disabled.insert(.previousVideo)
+        }
+        if !allowsVideoSwitching || playlistIndex == playlist.endIndex - 1 {
+            disabled.insert(.nextVideo)
+        }
+        headGestureMenu.disabledActions = disabled
     }
 
-    private var contentType: String {
+    private func fail(_ message: String, allowsVideoSwitching: Bool = true) {
+        stopPlayback()
+        errorMessage = message
+        updateMenuActions(allowsVideoSwitching: allowsVideoSwitching)
+        startHeadMotionIfNeeded()
+    }
+
+    private static func contentType(for item: DirectoryItem) -> String {
         switch (item.name as NSString).pathExtension.lowercased() {
         case "mov": AVFileType.mov.rawValue
         case "m4v": "com.apple.m4v-video"
@@ -385,7 +488,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         return normalized
     }
 
-    private func resolveFileSize(client: SMB2Manager, path: String) async throws -> UInt64 {
+    private static func resolveFileSize(item: DirectoryItem, client: SMB2Manager, path: String) async throws -> UInt64 {
         if let size = item.size, size > 0 { return UInt64(size) }
         let attributes = try await Self.attributes(client: client, path: path)
         return UInt64(max(0, attributes[.fileSizeKey] as? Int64 ?? 0))

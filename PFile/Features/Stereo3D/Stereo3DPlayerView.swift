@@ -13,6 +13,7 @@ struct Stereo3DPlayerView: View {
                 Color.black
                 if let renderer = viewModel.renderer {
                     Stereo3DMetalView(renderer: renderer)
+                        .id(ObjectIdentifier(renderer))
                         .allowsHitTesting(false)
                 }
             }
@@ -22,19 +23,20 @@ struct Stereo3DPlayerView: View {
             .accessibilityHidden(true)
 
             if let error = viewModel.errorMessage {
-                VStack(spacing: 16) {
-                    Text(error).multilineTextAlignment(.center)
-                    Button("閉じる", action: viewModel.closePlayback)
+                if viewModel.headGestureMenu.presentation == nil {
+                    StereoEyeOverlay(eyeShift: viewModel.eyeShift) { width in
+                        Text(error)
+                            .multilineTextAlignment(.center)
+                            .frame(width: width)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(error)
                 }
-                .padding()
+                Button("閉じる", action: viewModel.closePlayback)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(20)
             } else {
-                HeadGestureMenuView(menu: viewModel.headGestureMenu, eyeShift: viewModel.eyeShift) {
-                    (
-                        viewModel.wantsToPlay,
-                        Self.timeLabel(viewModel.displayedPosition),
-                        Self.timeLabel(viewModel.duration)
-                    )
-                }
                 if !viewModel.hasFrame || viewModel.isBuffering {
                     ProgressView("読み込み中")
                         .allowsHitTesting(false)
@@ -42,6 +44,14 @@ struct Stereo3DPlayerView: View {
                 if viewModel.showsControls || !viewModel.hasFrame {
                     controls
                 }
+            }
+            HeadGestureMenuView(menu: viewModel.headGestureMenu, eyeShift: viewModel.eyeShift) {
+                guard viewModel.errorMessage == nil else { return nil }
+                return (
+                    viewModel.wantsToPlay,
+                    Self.timeLabel(viewModel.displayedPosition),
+                    Self.timeLabel(viewModel.duration)
+                )
             }
         }
         .preferredColorScheme(.dark)

@@ -654,16 +654,27 @@ private struct DirectoryContentView: View {
 #if !targetEnvironment(simulator)
                 if Stereo3DPlayerViewModel.supports(item.name) {
                     Button {
-                        Task {
-                            let startPosition = await videoStartPosition(for: item)
-                            stereo3DPlayer = Stereo3DPlayerViewModel(
-                                item: item,
-                                connection: connection,
-                                smbClientManager: appEnvironment.smbClientManager,
-                                startPositionSeconds: startPosition,
-                                playbackHistoryService: appEnvironment.playbackHistoryService
-                            )
+                        let items = viewModel.filteredItems.filter {
+                            $0.isVideo && Stereo3DPlayerViewModel.supports($0.name)
                         }
+                        guard let index = items.firstIndex(where: { $0.path == item.path }) else { return }
+                        let playlist: [Stereo3DPlayerViewModel.PlaybackResolver] = items.map { video in
+                            {
+                                let resumesPlayback = UserDefaults.standard.object(forKey: "Settings.resumePlayback") as? Bool ?? true
+                                return Stereo3DPlayerViewModel.Playback(
+                                    item: video,
+                                    connection: connection,
+                                    startPosition: await videoStartPosition(for: video),
+                                    resumesPlayback: resumesPlayback
+                                )
+                            }
+                        }
+                        stereo3DPlayer = Stereo3DPlayerViewModel(
+                            playlist: playlist,
+                            startingAt: index,
+                            smbClientManager: appEnvironment.smbClientManager,
+                            playbackHistoryService: appEnvironment.playbackHistoryService
+                        )
                     } label: {
                         Label("3D で再生", systemImage: "eyeglasses")
                     }
