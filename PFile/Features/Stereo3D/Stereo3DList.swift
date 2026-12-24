@@ -97,7 +97,7 @@ final class Stereo3DList {
     @ObservationIgnored private var browsers: [String: FileBrowserViewModel] = [:]
     @ObservationIgnored private var pendingBrowser: FileBrowserViewModel?
     @ObservationIgnored private(set) var loadTask: Task<Void, Never>?
-    @ObservationIgnored private var additionalTabsTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var additionalTabsTask: Task<Void, Never>?
     @ObservationIgnored private var didLoadAdditionalTabs = false
     @ObservationIgnored private var thumbnailTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var thumbnailManager: SMBClientManager?
@@ -176,6 +176,11 @@ final class Stereo3DList {
     func selection(for item: DirectoryItem) -> Selection? {
         guard let index = videosInTab.firstIndex(where: { $0.item.id == item.id }) else { return nil }
         return Selection(videos: videosInTab, index: index, tab: tabID, folderPath: folderPath)
+    }
+
+    func selection(at location: VideoLocation) -> Selection? {
+        guard let video = videosInTab.first(where: { $0.location == location }) else { return nil }
+        return selection(for: video.item)
     }
 
     func isMarked(_ item: DirectoryItem) -> Bool {

@@ -89,6 +89,7 @@ final class AddToListViewModel {
             selectedListIds.insert(list.id)
             newListName = ""
             errorMessage = nil
+            NotificationCenter.default.post(name: .mediaListsDidChange, object: nil)
         } catch {
             errorMessage = error.localizedDescription
         }

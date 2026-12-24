@@ -990,6 +990,8 @@ struct HomeView: View {
                     ForEach(listsViewModel.lists) { list in
                         MediaListDetailView(
                             list: list,
+                            stereoLists: listsViewModel.lists,
+                            stereoBrowsePath: remoteNavigationPath.last,
                             isActive: selectedTab == .list(list.id),
                             onReturnHome: returnToHome
                         )

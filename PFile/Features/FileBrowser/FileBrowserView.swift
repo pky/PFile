@@ -927,6 +927,9 @@ private struct FileBrowserSearchSheet: View {
     @State private var isSelectMode = false
     @State private var selectedPaths: Set<String> = []
     @State private var selectedRoute: MediaViewerRoute?
+#if !targetEnvironment(simulator)
+    @State private var stereo3DPlayer: Stereo3DPlayerViewModel?
+#endif
     @State private var showAddToListSheet = false
     @State private var recursiveItems: [DirectoryItem] = []
     @State private var isLoading = false
@@ -965,6 +968,26 @@ private struct FileBrowserSearchSheet: View {
                                 FileRowView(item: item, thumbnail: viewModel.thumbnail(for: item), showDetail: true)
                             }
                             .buttonStyle(.plain)
+#if !targetEnvironment(simulator)
+                            .contextMenu {
+                                if !isSelectMode, item.isVideo, !connection.isDeleted, connection.modelContext != nil,
+                                   connection.serviceType == .smb, Stereo3DList.supports(item.name) {
+                                    Button {
+                                        guard !connection.isDeleted, connection.modelContext != nil else { return }
+                                        let list = Stereo3DTabs(environment: appEnvironment)
+                                            .fromSearch(connection: connection, browser: viewModel, results: filteredItems)
+                                        guard let selection = list.selection(for: item) else { return }
+                                        stereo3DPlayer = Stereo3DPlayerViewModel(
+                                            list: list, selection: selection,
+                                            smbClientManager: appEnvironment.smbClientManager,
+                                            playbackHistoryService: appEnvironment.playbackHistoryService
+                                        )
+                                    } label: {
+                                        Label("3D で再生", systemImage: "eyeglasses")
+                                    }
+                                }
+                            }
+#endif
                         }
                     }
                     .task(id: item.path) {
@@ -1050,6 +1073,11 @@ private struct FileBrowserSearchSheet: View {
             )
             .environment(\.appEnvironment, appEnvironment)
         }
+#if !targetEnvironment(simulator)
+        .fullScreenCover(item: $stereo3DPlayer) { player in
+            Stereo3DPlayerView(viewModel: player)
+        }
+#endif
         .fullScreenCover(item: $selectedRoute) { route in
             MediaViewerContainerView(route: route, onReturnHome: onReturnHome)
                 .environment(\.appEnvironment, appEnvironment)

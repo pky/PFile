@@ -8,8 +8,8 @@ import simd
 final class HeadGestureMenu {
     enum Action: Hashable {
         case previousVideo, togglePlayback, nextVideo
-        case back, closeMenu, forward
-        case backMinute, showList, forwardMinute
+        case volumeUp, volumeDown, brightnessUp, brightnessDown
+        case closeMenu, showList, seek
         case item(Int), previousPage, nextPage
         case previousTab, nextTab
         case parentFolder, resumeVideo, exitStereo
@@ -29,10 +29,11 @@ final class HeadGestureMenu {
 
         init(
             _ action: Action, x: CGFloat, y: CGFloat,
-            dwellTime: TimeInterval = 1.5, completion: Completion = .close, height: CGFloat = 0.44
+            dwellTime: TimeInterval = 1.5, completion: Completion = .close,
+            width: CGFloat = 0.58, height: CGFloat = 0.44
         ) {
             self.action = action
-            bounds = CGRect(x: x - 0.29, y: y - height / 2, width: 0.58, height: height)
+            bounds = CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
             self.dwellTime = dwellTime
             self.completion = completion
         }
@@ -42,6 +43,12 @@ final class HeadGestureMenu {
         var cursor = SIMD2<Double>.zero
         var highlightedAction: Action?
         var dwellProgress = 0.0
+        var isSeekLocked = false
+
+        var seekFraction: Double? {
+            guard highlightedAction == .seek else { return nil }
+            return min(1, max(0, (cursor.x + 0.8) / 1.6))
+        }
     }
 
     private struct Sample {
@@ -58,6 +65,13 @@ final class HeadGestureMenu {
         var rightmost: Double
     }
 
+    private enum SeekIntent: Equatable {
+        case waiting
+        case center(since: TimeInterval)
+        case bar(x: Double)
+        case confirmed
+    }
+
     private enum NodReturn {
         case opening(peak: simd_quatd)
         case extra
@@ -67,16 +81,17 @@ final class HeadGestureMenu {
 
     // 座標は中央が原点で、右と上が正。表示と項目の判定で共通に使う。
     static let items: [Item] = [
-        Item(.previousVideo, x: -0.65, y: 0.48),
-        Item(.togglePlayback, x: 0, y: 0.48),
-        Item(.nextVideo, x: 0.65, y: 0.48),
-        Item(.back, x: -0.65, y: 0, completion: .repeatAction),
-        closeMenuItem,
-        Item(.forward, x: 0.65, y: 0, completion: .repeatAction),
-        Item(.backMinute, x: -0.65, y: -0.48, completion: .repeatAction),
-        Item(.showList, x: 0, y: -0.48, dwellTime: 2),
-        Item(.forwardMinute, x: 0.65, y: -0.48, completion: .repeatAction),
-        topItem(.exitStereo, x: 0)
+        Item(.exitStereo, x: 0, y: 0.85, dwellTime: 2, width: 0.42, height: 0.26),
+        Item(.previousVideo, x: -0.71, y: 0.56, width: 0.42, height: 0.26),
+        Item(.togglePlayback, x: 0, y: 0.56, width: 0.42, height: 0.26),
+        Item(.nextVideo, x: 0.71, y: 0.56, width: 0.42, height: 0.26),
+        Item(.volumeUp, x: -0.71, y: 0.28, dwellTime: 1, completion: .repeatAction, width: 0.42, height: 0.26),
+        Item(.volumeDown, x: -0.71, y: 0, dwellTime: 1, completion: .repeatAction, width: 0.42, height: 0.26),
+        Item(.brightnessUp, x: 0.71, y: 0.28, dwellTime: 1, completion: .repeatAction, width: 0.42, height: 0.26),
+        Item(.brightnessDown, x: 0.71, y: 0, dwellTime: 1, completion: .repeatAction, width: 0.42, height: 0.26),
+        Item(.closeMenu, x: -0.71, y: -0.28, dwellTime: 2, width: 0.42, height: 0.26),
+        Item(.showList, x: 0.71, y: -0.28, dwellTime: 2, width: 0.42, height: 0.26),
+        Item(.seek, x: 0, y: -0.56, dwellTime: 2, completion: .waitForExit, width: 1.84, height: 0.28)
     ]
 
     private static let listItems: [Item] = [
@@ -152,6 +167,8 @@ final class HeadGestureMenu {
     @ObservationIgnored private var recenterStartedAt: TimeInterval?
     @ObservationIgnored private var settling: (attitude: simd_quatd, time: TimeInterval)?
     @ObservationIgnored private var cursorOrigin: simd_quatd?
+    @ObservationIgnored private var seekIntent = SeekIntent.confirmed
+    @ObservationIgnored private var seekAnchor: Double?
     @ObservationIgnored private var selectionDuration: TimeInterval = 0
     @ObservationIgnored private var outsideDuration: TimeInterval = 0
     @ObservationIgnored private var waitsForItemExit = false
@@ -196,6 +213,7 @@ final class HeadGestureMenu {
         lastSampleTime = time
         if elapsed > 0.5 {
             resetWaveform()
+            if case .center = seekIntent { seekIntent = .waiting }
             nodReturn = nil
             settling = nil
             selectionDuration = 0
@@ -230,6 +248,7 @@ final class HeadGestureMenu {
                 nodReturn = .opening(peak: returnedNod.attitude)
                 selectionDuration = 0
                 outsideDuration = 0
+                seekIntent = mode == .playback ? .waiting : .confirmed
                 presentation = Presentation()
             } else if returnedNod.canStartNod {
                 firstNod = returnedNod
@@ -300,7 +319,7 @@ final class HeadGestureMenu {
         var canStartNod = true
         if presentation != nil, let cursorOrigin {
             let offset = Self.pointingAngles(cursorOrigin.inverse * attitude, right: right, up: up)
-            if let item = item(at: offset), item.action != .closeMenu {
+            if let item = item(at: offset), !item.bounds.contains(CGPoint.zero) {
                 canStartNod = disabledActions.contains(item.action)
             }
         }
@@ -329,13 +348,15 @@ final class HeadGestureMenu {
         if !keepingCenter { cursorOrigin = nil }
         selectionDuration = 0
         outsideDuration = 0
+        seekIntent = .confirmed
+        seekAnchor = nil
         previousListSlot = nil
     }
 
     private func finishMenu() {
+        waitsForItemExit = mode == .listMenu
         if mode == .listMenu {
             mode = .list
-            waitsForItemExit = true
         }
         resetSelection(keepingCenter: true)
     }
@@ -422,12 +443,38 @@ final class HeadGestureMenu {
     private func item(at offset: SIMD2<Double>) -> Item? {
         // 正面が中央から少しずれていても隣の項目に重ならないように、近くはすべて中央として扱う。
         if simd_length(offset) <= Self.centerRadius + 1e-9 {
-            return visibleItems.first { $0.action == .closeMenu }
+            return visibleItems.first { $0.bounds.contains(CGPoint.zero) }
         }
         let (cursor, outside) = cursorPosition(for: offset)
         guard !outside else { return nil }
         let point = CGPoint(x: cursor.x, y: cursor.y)
         return visibleItems.first { $0.bounds.contains(point) }
+    }
+
+    private func updateSeekIntent(
+        hovered: Item?, offset: SIMD2<Double>, isNearCenter: Bool, nodInProgress: Bool, time: TimeInterval
+    ) {
+        if nodInProgress {
+            seekIntent = .waiting
+        } else if case .bar(let x) = seekIntent, hovered?.action == .seek {
+            if abs(offset.x - x) > 1.5 * Self.degree + 1e-9 { seekIntent = .confirmed }
+        } else if abs(offset.x) > Self.centerRadius + 1e-9 {
+            seekIntent = .confirmed
+        } else if let hovered {
+            if hovered.action != .seek {
+                seekIntent = .confirmed
+            } else {
+                seekIntent = .bar(x: offset.x)
+            }
+        } else if isNearCenter {
+            if case .center(let start) = seekIntent {
+                if time - start + 1e-9 >= 0.4 { seekIntent = .confirmed }
+            } else {
+                seekIntent = .center(since: time)
+            }
+        } else {
+            seekIntent = .waiting
+        }
     }
 
     private func updateSelection(
@@ -437,8 +484,15 @@ final class HeadGestureMenu {
         var (cursor, outside) = cursorPosition(for: offset)
         let hovered = item(at: offset)
         let nodInProgress = nod != nil || nodReturn != nil
+        let isNearCenter = simd_length(offset) <= Self.centerRadius + 1e-9 || hovered?.bounds.contains(CGPoint.zero) == true
+        if mode == .playback, seekIntent != .confirmed {
+            updateSeekIntent(
+                hovered: hovered, offset: offset, isNearCenter: isNearCenter, nodInProgress: nodInProgress, time: time
+            )
+            // ロック中にたまった時間を、シークの決定に使わない。
+            if seekIntent == .confirmed { seekAnchor = nil }
+        }
         if mode != .list {
-            let isNearCenter = hovered?.action == .closeMenu
             if !returningFromNod, hovered != nil, !isNearCenter, aimedAtItemAt == nil {
                 aimedAtItemAt = time
             }
@@ -464,10 +518,25 @@ final class HeadGestureMenu {
                 return nil
             }
         }
+        var current = Presentation(cursor: cursor, highlightedAction: action)
+        if action == .seek, case .bar = seekIntent { current.isSeekLocked = true }
+        let isInitialMenuCenter = mode != .list && isNearCenter && aimedAtItemAt == nil
         let itemLocked = mode == .list && waitsForItemExit && item?.completion == .waitForExit
-        let isInitialMenuCenter = action == .closeMenu && aimedAtItemAt == nil
         let canAccumulateDwell = !itemLocked && (!returningFromNod || isInitialMenuCenter)
-        if action == previous.highlightedAction, canAccumulateDwell {
+        var movedAlongBar = false
+        if let fraction = current.seekFraction {
+            // 両端の外側では、表示位置が変わらない間は同じ位置として扱う。
+            let stationary = seekAnchor.map { abs(fraction - $0) * 19.2 <= 1.5 + 1e-9 } ?? false
+            if !canAccumulateDwell || !stationary {
+                seekAnchor = fraction
+                waitsForItemExit = false
+                movedAlongBar = true
+            }
+        } else if mode == .playback {
+            seekAnchor = nil
+            waitsForItemExit = false
+        }
+        if action == previous.highlightedAction, canAccumulateDwell, !movedAlongBar {
             selectionDuration += elapsed
         } else {
             selectionDuration = 0
@@ -476,6 +545,14 @@ final class HeadGestureMenu {
         var progress = 0.0
         var selected: Action?
         if let item {
+            if action == .seek && (waitsForItemExit || seekIntent != .confirmed) {
+                if selectionDuration + 1e-9 >= 5 {
+                    finishMenu()
+                    return nil
+                }
+                if current != previous { presentation = current }
+                return nil
+            }
             let dwellTime = isInitialMenuCenter ? 5 : item.dwellTime
             if selectionDuration + 1e-9 >= dwellTime, !nodInProgress || isInitialMenuCenter {
                 switch item.completion {
@@ -483,6 +560,7 @@ final class HeadGestureMenu {
                     selectionDuration = 0
                     selected = action
                 case .waitForExit:
+                    seekAnchor = current.seekFraction
                     waitsForItemExit = true
                     selectionDuration = 0
                     selected = action
@@ -492,12 +570,15 @@ final class HeadGestureMenu {
                 }
             }
             progress = min(1, selectionDuration / dwellTime)
-        } else if mode != .list && selectionDuration + 1e-9 >= 5 {
-            finishMenu()
-            return nil
+        } else if mode != .list {
+            if selectionDuration + 1e-9 >= 5 {
+                finishMenu()
+                return nil
+            }
+            progress = selectionDuration / 5
         }
 
-        let current = Presentation(cursor: cursor, highlightedAction: action, dwellProgress: progress)
+        current.dwellProgress = progress
         if current != previous { presentation = current }
         return selected
     }

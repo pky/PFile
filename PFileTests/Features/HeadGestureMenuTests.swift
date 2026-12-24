@@ -19,7 +19,7 @@ struct HeadGestureMenuTests {
         input.move(y: -10, ticks: 18)
         input.move(y: 0, ticks: 18)
         #expect(input.menu.mode == (inList ? .listMenu : .playback))
-        #expect(input.menu.presentation?.highlightedAction == .closeMenu)
+        #expect(input.menu.presentation?.highlightedAction == (inList ? .closeMenu : nil))
         #expect(abs(input.menu.presentation?.cursor.y ?? 1) < 0.05)
         input.hold(x: 0, y: 0, ticks: 125)
         #expect(input.actions.isEmpty)
@@ -37,9 +37,9 @@ struct HeadGestureMenuTests {
         input.hold(x: 5, y: -8.1, ticks: 1)
         input.move(x: 9, y: 0, ticks: 18)
         #expect(input.menu.mode == (inList ? .listMenu : .playback))
-        let action: HeadGestureMenu.Action = inList ? .exitStereo : .forward
+        let action: HeadGestureMenu.Action = inList ? .exitStereo : .brightnessDown
         #expect(input.menu.presentation?.highlightedAction == action)
-        input.expectSettledSelection(x: 9, y: 0, action: action, dwellTicks: inList ? 120 : 90)
+        input.expectSettledSelection(x: 9, y: 0, action: action, dwellTicks: inList ? 120 : 60)
     }
 
     @Test("3回目のうなずきが始まる前に3.2度上がっても、着地後に上段の決定時間を数える", arguments: [false, true])
@@ -67,14 +67,14 @@ struct HeadGestureMenuTests {
             input.hold(x: 0, y: -1.5 * Double(sample) / 60, ticks: 1)
         }
         #expect(input.actions.isEmpty)
-        #expect(input.menu.presentation?.highlightedAction == .closeMenu)
+        #expect(input.menu.presentation?.highlightedAction == nil)
         let elapsedTicks = Int((initialProgress * 300).rounded()) + 240
         input.hold(x: 0, y: -6, ticks: 300 - elapsedTicks - 1)
         #expect(input.actions.isEmpty)
         #expect(abs(try #require(input.menu.presentation).cursor.y) < 0.05)
         input.hold(x: 0, y: -6, ticks: 1)
         input.hold(x: 0, y: -6, ticks: 125)
-        #expect(input.actions == [.closeMenu])
+        #expect(input.actions.isEmpty && input.menu.presentation == nil)
     }
 
     @Test("照準後に正面から追加でうなずき、最高点より上に着地した項目も決定できる")
@@ -110,9 +110,10 @@ struct HeadGestureMenuTests {
         typealias Action = HeadGestureMenu.Action
         let targets: [(Double, Double, Action, Int)] = [
             (-7.8, 5.76, .previousVideo, 90), (0, 5.76, .togglePlayback, 90), (7.8, 5.76, .nextVideo, 90),
-            (-7.8, 0, .back, 90), (0, -3.2, .closeMenu, 300), (7.8, 0, .forward, 90),
-            (-7.8, -5.76, .backMinute, 90), (0, -5.76, .showList, 120), (7.8, -5.76, .forwardMinute, 90),
-            (0, 11.04, .exitStereo, 120)
+            (-8.52, 0, .volumeDown, 60), (8.52, 0, .brightnessDown, 60),
+            (-8.52, -3.36, .closeMenu, 120), (8.52, -3.36, .showList, 120),
+            (-8.52, -6.72, .seek, 120), (0, -6.72, .seek, 120), (8.52, -6.72, .seek, 120),
+            (0, 10.2, .exitStereo, 120)
         ]
 
         for (x, y, action, ticks) in targets {
@@ -132,21 +133,22 @@ struct HeadGestureMenuTests {
             if bypassX != x { input.move(x: x, y: y, ticks: 12) }
             #expect(input.actions.isEmpty)
             #expect(input.menu.presentation?.highlightedAction == action)
-            if action == .closeMenu {
-                input.hold(x: x, y: y, ticks: ticks)
-                #expect(input.actions == [.closeMenu])
+            if action == .seek && x == 0 {
+                input.hold(x: x, y: y, ticks: 320)
+                #expect(input.actions.isEmpty && input.menu.presentation == nil)
             } else {
                 input.expectSettledSelection(x: x, y: y, action: action, dwellTicks: ticks)
             }
         }
     }
 
-    @Test("開いた直後に4.5度を超えて向けた項目を決定時間の境界で選べる", arguments: [4.51, -4.51])
+    @Test("開いた直後に4.5度を超えて向けた項目を決定時間の境界で選べる", arguments: [5.2, -5.2])
     func selectingBeyondSettlingRadius(pitch: Double) {
         let input = MenuInput()
         input.openMenu()
+        if pitch < 0 { input.hold(x: 0, y: 0, ticks: 24) }
         let dwellTicks = pitch > 0 ? 90 : 120
-        let action: HeadGestureMenu.Action = pitch > 0 ? .togglePlayback : .showList
+        let action: HeadGestureMenu.Action = pitch > 0 ? .togglePlayback : .seek
         input.hold(x: 0, y: pitch, ticks: dwellTicks)
         #expect(input.menu.presentation?.highlightedAction == action)
         #expect(input.actions.isEmpty)
@@ -160,7 +162,7 @@ struct HeadGestureMenuTests {
         input.openMenu()
         for distance in [4.5, 9.0, 13.5] {
             input.hold(x: direction * distance, y: 0, ticks: 26)
-            #expect(input.menu.presentation?.highlightedAction == .closeMenu)
+            #expect(input.menu.presentation?.highlightedAction == nil)
             #expect(simd_length(try #require(input.menu.presentation).cursor) < 0.05)
         }
         input.hold(x: direction * 13.5, y: 0, ticks: 125)
@@ -200,11 +202,12 @@ struct HeadGestureMenuTests {
             input.move(y: 0, ticks: 18)
         }
         input.move(x: 7.8, y: 3.5, ticks: 12)
-        input.hold(x: 7.8, y: 3.5, ticks: 95)
-        #expect(input.actions == [.forward])
+        input.hold(x: 7.8, y: 3.5, ticks: 65)
+        #expect(input.actions == [.brightnessDown])
         input.move(y: 0, ticks: 12)
-        input.hold(x: 0, y: 0, ticks: 200)
-        #expect(input.actions == [.forward, .closeMenu])
+        input.hold(x: 0, y: 0, ticks: 300)
+        #expect(input.menu.presentation == nil)
+        #expect(input.actions == [.brightnessDown])
     }
 
     @Test("うなずきの戻りが正面を正確に通らなくても、止まらず向けた項目を決定できる", arguments: [-1.5, 1.5])
@@ -243,12 +246,12 @@ struct HeadGestureMenuTests {
         #expect(abs(try #require(input.menu.presentation).cursor.y) > 0.1)
         input.hold(x: 0, y: -drop, ticks: 40)
         let presentation = try #require(input.menu.presentation)
-        #expect(presentation.highlightedAction == .closeMenu)
+        #expect(presentation.highlightedAction == nil)
         #expect(abs(presentation.cursor.y) < 0.05)
         input.hold(x: 0, y: -drop, ticks: 140)
         #expect(input.actions.isEmpty)
         input.hold(x: 0, y: -drop, ticks: 180)
-        #expect(input.actions == [.closeMenu])
+        #expect(input.actions.isEmpty && input.menu.presentation == nil)
     }
 
     @Test("1回目の戻しが3.5度上がりすぎても一覧を開かない")
@@ -261,13 +264,13 @@ struct HeadGestureMenuTests {
         input.move(y: 0, ticks: 18)
         input.hold(x: 0, y: 0, ticks: 40)
         let presentation = try #require(input.menu.presentation)
-        #expect(presentation.highlightedAction == .closeMenu)
+        #expect(presentation.highlightedAction == nil)
         #expect(abs(presentation.cursor.y) < 0.05)
         input.hold(x: 0, y: 0, ticks: 140)
         #expect(input.actions.isEmpty)
     }
 
-    @Test("開いた直後に上段を見直しても中央を取り直さず、そのまま決定できる", arguments: [4.6, 5.76], [-2.0, -5.76])
+    @Test("開いた直後に上段を見直しても中央を取り直さず、そのまま決定できる", arguments: [5.6, 5.76], [-2.0, -5.76])
     func returningToTheTopSelectsIt(pitch: Double, lookedAt: Double) {
         let input = MenuInput()
         input.openMenu()
@@ -281,17 +284,41 @@ struct HeadGestureMenuTests {
         #expect(input.actions == [.togglePlayback])
     }
 
-    @Test("安定判定の直前に4.5度を超えて上段へ入り、中央へ戻ると2秒で閉じる")
-    func enteringTheTopTakesPriorityOverRecentering() {
+    @Test("安定判定の直前に上段へ入り、中央へ戻ると決定時間の境界で閉じる", arguments: [false, true])
+    func enteringTheTopTakesPriorityOverRecentering(inList: Bool) {
         let input = MenuInput()
+        if inList {
+            input.menu.showList(inheritingCenter: false)
+            input.hold(x: 0, y: 0, ticks: 30)
+        }
         input.openMenu()
         input.hold(x: 0, y: 2.1, ticks: 24)
-        input.hold(x: 0, y: 4.6, ticks: 1)
-        #expect(input.menu.presentation?.highlightedAction == .togglePlayback)
-        input.hold(x: 0, y: 0, ticks: 120)
-        #expect(input.actions.isEmpty)
+        input.hold(x: 0, y: 5.76, ticks: 1)
+        #expect(input.menu.presentation?.highlightedAction == (inList ? .parentFolder : .togglePlayback))
+        input.hold(x: 0, y: 0, ticks: inList ? 120 : 300)
+        #expect(input.actions.isEmpty && input.menu.presentation != nil)
+        #expect(input.menu.presentation?.highlightedAction == (inList ? .closeMenu : nil))
         input.hold(x: 0, y: 0, ticks: 1)
-        #expect(input.actions == [.closeMenu])
+        if inList {
+            #expect(input.actions == [.closeMenu] && input.menu.mode == .list)
+        } else {
+            #expect(input.actions.isEmpty && input.menu.presentation == nil)
+        }
+    }
+
+    @Test("一覧メニューの無効な項目と空白を通算5秒見続けると一覧に戻る")
+    func disabledItemAndEmptySpaceShareTimeout() {
+        let input = MenuInput()
+        input.menu.showList(inheritingCenter: false)
+        input.menu.setListActions(disabled: [], menuDisabled: [.resumeVideo], showsTabs: false)
+        input.hold(x: 0, y: 0, ticks: 30)
+        input.openMenu()
+        input.hold(x: -7.8, y: 0, ticks: 181)
+        #expect(input.menu.mode == .listMenu && input.menu.presentation?.highlightedAction == nil)
+        input.hold(x: -7.8, y: -5.76, ticks: 119)
+        #expect(input.menu.mode == .listMenu && input.actions.isEmpty)
+        input.hold(x: -7.8, y: -5.76, ticks: 1)
+        #expect(input.menu.mode == .list && input.actions.isEmpty)
     }
 
     @Test("中央枠内のうなずきが続いても中央から離れなければ5秒で閉じる")
@@ -307,15 +334,15 @@ struct HeadGestureMenuTests {
         }
         for step in 1..<remainingTicks {
             sample(step)
-            #expect(input.menu.presentation?.highlightedAction == .closeMenu)
+            #expect(input.menu.presentation?.highlightedAction == nil)
         }
         #expect(input.actions.isEmpty)
         sample(remainingTicks)
-        #expect(input.actions == [.closeMenu])
+        #expect(input.actions.isEmpty && input.menu.presentation == nil)
     }
 
     @Test(
-        "座位・横向き・仰向けで、2回のうなずきから頭の動きだけで10項目を操作できる",
+        "座位・横向き・仰向けで、2回のうなずきから頭の動きだけで11項目を操作できる",
         arguments: Posture.allCases, [false, true]
     )
     func doubleNodOpensMenu(posture: Posture, landscapeRight: Bool) throws {
@@ -492,7 +519,7 @@ struct HeadGestureMenuTests {
                         #expect(openedAt != nil, "\(scenario)で開く")
                         hold(.zero, ticks: 310)
                         #expect(menu.presentation == nil, "\(scenario)の後に閉じる")
-                        #expect(actions.filter { $0 != .closeMenu }.isEmpty, "\(scenario)でも動画の操作は実行しない")
+                        #expect(actions.isEmpty, "\(scenario)でも動画の操作は実行しない")
                     }
                 }
             }
@@ -508,26 +535,27 @@ struct HeadGestureMenuTests {
 
         menu.disabledActions = []
         let items: [(Action, Double, Double, Int, Bool)] = [
-            (.previousVideo, -0.65, 0.48, 90, false),
-            (.togglePlayback, 0, 0.48, 90, false),
-            (.nextVideo, 0.65, 0.48, 90, false),
-            (.back, -0.65, 0, 90, true),
-            (.closeMenu, 0, 0, 120, false),
-            (.forward, 0.65, 0, 90, true),
-            (.backMinute, -0.65, -0.48, 90, true),
-            (.showList, 0, -0.48, 120, false),
-            (.forwardMinute, 0.65, -0.48, 90, true),
-            (.exitStereo, 0, 0.92, 120, false)
+            (.previousVideo, -0.71, 0.56, 90, false),
+            (.togglePlayback, 0, 0.56, 90, false),
+            (.nextVideo, 0.71, 0.56, 90, false),
+            (.volumeUp, -0.71, 0.28, 60, true),
+            (.volumeDown, -0.71, 0, 60, true),
+            (.brightnessUp, 0.71, 0.28, 60, true),
+            (.brightnessDown, 0.71, 0, 60, true),
+            (.closeMenu, -0.71, -0.28, 120, false),
+            (.showList, 0.71, -0.28, 120, false),
+            (.seek, 0, -0.56, 120, false),
+            (.exitStereo, 0, 0.85, 120, false)
         ]
         #expect(HeadGestureMenu.items.count == items.count)
         for (action, x, y, dwellTicks, repeats) in items {
             let bounds = try #require(HeadGestureMenu.items.first { $0.action == action }?.bounds)
             #expect(abs(bounds.midX - x) < 1e-9)
             #expect(abs(bounds.midY - y) < 1e-9)
-            #expect(abs(bounds.height - (action == .exitStereo ? 0.38 : 0.44)) < 1e-9)
+            #expect(abs(bounds.width - (action == .seek ? 1.84 : 0.42)) < 1e-9)
+            #expect(abs(bounds.height - (action == .seek ? 0.28 : 0.26)) < 1e-9)
 
             try openAndCenter()
-            if action == .closeMenu { hold([7.8, 0, 0]) }
             hold([12 * x, 12 * y, 0])
             #expect(menu.presentation?.highlightedAction == action)
             let elapsedTicks = try #require(menu.presentation?.dwellProgress) * Double(dwellTicks)
@@ -541,6 +569,8 @@ struct HeadGestureMenuTests {
                 #expect(actions == [action])
                 hold(pointing)
                 #expect(actions == [action, action])
+            } else if action == .seek {
+                #expect(menu.presentation?.highlightedAction == .seek)
             } else {
                 #expect(menu.presentation == nil)
             }
@@ -549,7 +579,8 @@ struct HeadGestureMenuTests {
         menu.disabledActions = [.previousVideo, .nextVideo]
         for x in [-7.8, 7.8] {
             try openAndCenter()
-            hold([x, 5.76, 0], ticks: 300)
+            let elapsed = Int((try #require(menu.presentation?.dwellProgress) * 300).rounded())
+            hold([x, 5.76, 0], ticks: 299 - elapsed)
             #expect(menu.presentation != nil)
             #expect(menu.presentation?.highlightedAction == nil)
             hold(pointing)
@@ -558,7 +589,8 @@ struct HeadGestureMenuTests {
         }
 
         try openAndCenter()
-        hold([60, 0, 0], ticks: 300)
+        let elapsed = Int((try #require(menu.presentation?.dwellProgress) * 300).rounded())
+        hold([60, 0, 0], ticks: 299 - elapsed)
         #expect(menu.presentation != nil)
         #expect(menu.presentation?.highlightedAction == nil, "右へ60度向くと選択が外れる")
         hold(pointing)
@@ -575,11 +607,11 @@ struct HeadGestureMenuTests {
             _ = try #require(openedAt)
             for frame in 0..<90 {
                 let wobble = frame.isMultiple(of: 2) ? amplitude : -amplitude
-                hold([7.8, 5.76 + wobble, 0])
+                hold([8.52, 8.1 + wobble, 0])
                 #expect(menu.presentation?.highlightedAction == .nextVideo)
             }
             #expect(actions.isEmpty, "揺れがあっても1.5秒より前には決定しない")
-            hold([7.8, 5.76 + amplitude, 0])
+            hold([8.52, 8.1 + amplitude, 0])
             #expect(actions == [.nextVideo], "開いてすぐ向けた項目を1.5秒で決定する")
         }
 
@@ -587,13 +619,13 @@ struct HeadGestureMenuTests {
             reset()
             nod()
             nod(returnFraction: (10 - drop) / 10)
-            #expect(menu.presentation?.highlightedAction == .closeMenu)
+            #expect(menu.presentation?.highlightedAction == nil)
             let elapsedTicks = Int(((try #require(menu.presentation?.dwellProgress)) * 300).rounded())
             hold([0, -drop, 0], ticks: 294 - elapsedTicks)
-            #expect(menu.presentation?.highlightedAction == .closeMenu)
+            #expect(menu.presentation?.highlightedAction == nil)
             #expect(actions.isEmpty, "開いて一度も中央から外れなければ4.9秒では閉じない")
             hold([0, -drop, 0], ticks: 6)
-            #expect(actions == [.closeMenu], "中央で5秒経過して閉じる")
+            #expect(actions.isEmpty && menu.presentation == nil, "中央で5秒経過して閉じる")
         }
 
         reset()
@@ -602,27 +634,201 @@ struct HeadGestureMenuTests {
         #expect(menu.presentation != nil)
         hold(.zero)
         hold([7.8, 0, 0])
-        hold(.zero, ticks: 120)
-        #expect(actions.isEmpty, "開いた直後に横へ向いても中央では2秒必要")
+        hold(.zero, ticks: 300)
+        #expect(actions.isEmpty && menu.presentation != nil, "開いた直後に横へ向いても中央では5秒必要")
         hold(.zero)
-        #expect(actions == [.closeMenu])
+        #expect(actions.isEmpty && menu.presentation == nil)
 
         for count in [2, 3, 5] {
             reset()
             for _ in 0..<(count - 1) { nod(halfTicks: 24) }
             nod(depth: 15, halfTicks: 24, returnFraction: 0.6)
-            #expect(menu.presentation?.highlightedAction == .showList)
+            #expect(menu.presentation?.highlightedAction == .seek)
             #expect(menu.presentation?.dwellProgress == 0)
             hold(pointing, ticks: 10)
             #expect(menu.presentation?.dwellProgress == 0, "\(count)回目のうなずきから戻る間は数えない")
-            for _ in 0..<24 where menu.presentation?.dwellProgress == 0 { hold(pointing) }
-            let progress = try #require(menu.presentation?.dwellProgress)
-            #expect(progress > 0)
-            let remaining = 120 - Int((progress * 120).rounded())
-            hold(pointing, ticks: remaining - 1)
-            #expect(actions.isEmpty)
-            hold(pointing)
-            #expect(actions == [.showList], "下段中央に向けたまま一覧を選べる")
+            hold(pointing, ticks: 150)
+            #expect(actions.isEmpty && menu.presentation?.highlightedAction == .seek)
+            hold(pointing, ticks: 180)
+            #expect(actions.isEmpty && menu.presentation == nil)
+        }
+    }
+
+    @Test("シークバーは横の動きが止まってから2秒で決定し、同じ位置では繰り返さない")
+    func seekAfterHoldingStill() throws {
+        let input = MenuInput()
+        input.openMenu()
+        input.move(y: -6.72, ticks: 18)
+        for x in [-8.0, 8.0, -6.0, 0.0] {
+            input.move(x: x, y: -6.72, ticks: 80)
+            #expect(input.actions.isEmpty)
+        }
+        input.hold(x: 2, y: -6.72, ticks: 1)
+        input.hold(x: 3, y: -5.5, ticks: 119)
+        #expect(input.actions.isEmpty)
+        input.hold(x: 3, y: -8, ticks: 1)
+        #expect(input.actions == [.seek])
+        #expect(abs(try #require(input.menu.presentation?.seekFraction) - 0.65625) < 1e-9)
+        input.hold(x: 3, y: -6.72, ticks: 150)
+        #expect(input.actions == [.seek])
+        for (x, fraction) in [(-10.0, 0.0), (10.0, 1.0)] {
+            let count = input.actions.count
+            input.hold(x: x, y: -6.72, ticks: 1)
+            input.hold(x: x * 1.5, y: -6.72, ticks: 119)
+            #expect(input.actions.count == count)
+            input.hold(x: x, y: -6.72, ticks: 1)
+            #expect(input.actions.count == count + 1)
+            #expect(input.menu.presentation?.seekFraction == fraction)
+        }
+        input.hold(x: 10, y: -6.72, ticks: 299)
+        #expect(input.menu.presentation != nil)
+        input.hold(x: 10, y: -6.72, ticks: 1)
+        #expect(input.menu.presentation == nil)
+        #expect(input.actions == [.seek, .seek, .seek])
+
+        let reentry = MenuInput()
+        reentry.openMenu()
+        reentry.hold(x: 0, y: 0, ticks: 24)
+        reentry.hold(x: 0, y: -6.72, ticks: 121)
+        reentry.move(y: 0, ticks: 18)
+        reentry.move(y: -6.72, ticks: 18)
+        reentry.hold(x: 0, y: -6.72, ticks: 120)
+        #expect(reentry.actions == [.seek, .seek])
+
+        for x in [0.0, 4.5, 4.51] {
+            let landing = MenuInput()
+            landing.hold(x: 0, y: 0, ticks: 30)
+            landing.move(y: -10, ticks: 18)
+            landing.move(y: 0, ticks: 18)
+            landing.move(y: -15, ticks: 18)
+            landing.hold(x: x, y: -5.5, ticks: 1)
+            #expect(landing.menu.presentation?.dwellProgress == 0)
+            if x > 4.5 {
+                landing.expectSettledSelection(x: x, y: -5.5, action: .seek, dwellTicks: 120)
+                continue
+            }
+            landing.hold(x: x, y: -5.5, ticks: 24)
+            landing.hold(x: x, y: -5.5, ticks: 299)
+            #expect(landing.menu.presentation != nil && landing.actions.isEmpty)
+            landing.hold(x: x, y: -5.5, ticks: 1)
+            #expect(landing.menu.presentation == nil && landing.actions.isEmpty)
+        }
+
+        let moving = MenuInput()
+        moving.hold(x: 0, y: 0, ticks: 30)
+        moving.move(y: -10, ticks: 18)
+        moving.move(y: 0, ticks: 18)
+        moving.move(y: -15, ticks: 18)
+        moving.move(y: -5.5, ticks: 18)
+        moving.hold(x: 0, y: -5.5, ticks: 60)
+        moving.hold(x: 1.5, y: -5.5, ticks: 130)
+        #expect(moving.actions.isEmpty)
+        moving.hold(x: 1.51, y: -5.5, ticks: 120)
+        #expect(moving.actions.isEmpty)
+        moving.hold(x: 1.51, y: -5.5, ticks: 1)
+        #expect(moving.actions == [.seek])
+    }
+
+    @Test("読み込みや着地のずれをまたいでも、バーを意図して向けたときだけシークする")
+    func seekRequiresIntentAfterOpening() {
+        func landing(_ y: Double, x: Double = 0, disabled: Bool = false, interrupted: Bool = false) -> MenuInput {
+            let input = MenuInput()
+            if disabled { input.menu.disabledActions = [.seek] }
+            input.hold(x: 0, y: 0, ticks: 30)
+            input.move(y: -10, ticks: 18)
+            input.move(y: 0, ticks: 18)
+            input.move(y: -15, ticks: 18)
+            input.move(y: -7, ticks: 18)
+            #expect(input.menu.presentation != nil)
+            if interrupted { input.skipSamples(36) }
+            input.hold(x: x, y: y, ticks: 1)
+            return input
+        }
+
+        let crossing = landing(-6, x: 4)
+        crossing.hold(x: 4, y: -6, ticks: 180)
+        #expect(crossing.menu.presentation?.isSeekLocked == true && crossing.actions.isEmpty)
+        crossing.hold(x: 4.55, y: -6, ticks: 143)
+        #expect(crossing.menu.presentation?.isSeekLocked == true && crossing.actions.isEmpty)
+        crossing.hold(x: 4.55, y: -6, ticks: 7)
+        #expect(crossing.menu.presentation == nil && crossing.actions.isEmpty)
+
+        let wobble = landing(-6, x: 4.3)
+        wobble.hold(x: 4.3, y: -6, ticks: 150)
+        #expect(wobble.menu.presentation?.isSeekLocked == true && wobble.actions.isEmpty)
+        for _ in 0..<14 {
+            wobble.move(x: 4.6, y: -6, ticks: 6)
+            wobble.move(x: 4, y: -6, ticks: 6)
+            #expect(wobble.menu.presentation?.isSeekLocked == true && wobble.actions.isEmpty)
+        }
+        wobble.move(x: 4.6, y: -6, ticks: 6)
+        wobble.move(x: 4, y: -6, ticks: 6)
+        #expect(wobble.menu.presentation == nil && wobble.actions.isEmpty)
+
+        let unlocking = landing(-6, x: 4)
+        unlocking.hold(x: 4, y: -6, ticks: 180)
+        #expect(unlocking.menu.presentation?.isSeekLocked == true && unlocking.actions.isEmpty)
+        unlocking.hold(x: 5.6, y: -6, ticks: 1)
+        #expect(unlocking.menu.presentation?.isSeekLocked == false && unlocking.actions.isEmpty)
+        unlocking.hold(x: 5.6, y: -6, ticks: 119)
+        #expect(unlocking.menu.presentation?.isSeekLocked == false && unlocking.actions.isEmpty)
+        unlocking.hold(x: 5.6, y: -6, ticks: 1)
+        #expect(unlocking.actions == [.seek])
+
+        for movesSideways in [false, true] {
+            let input = landing(-5.5, disabled: true)
+            input.hold(x: 0, y: -5.5, ticks: 96)
+            #expect(input.menu.presentation != nil && input.menu.presentation?.highlightedAction == nil)
+            input.menu.disabledActions = []
+            input.hold(x: 0, y: -5.5, ticks: 150)
+            #expect(input.menu.presentation?.highlightedAction == .seek && input.actions.isEmpty)
+            if movesSideways {
+                input.hold(x: 1.51, y: -5.5, ticks: 120)
+                #expect(input.actions.isEmpty)
+                input.hold(x: 1.51, y: -5.5, ticks: 1)
+                #expect(input.actions == [.seek])
+            } else {
+                input.hold(x: 0, y: -5.5, ticks: 150)
+                #expect(input.menu.presentation != nil && input.actions.isEmpty)
+                input.hold(x: 0, y: -5.5, ticks: 1)
+                #expect(input.menu.presentation == nil && input.actions.isEmpty)
+            }
+        }
+
+        let gap = landing(-4.8)
+        gap.hold(x: 0, y: -4.8, ticks: 42)
+        #expect(gap.menu.presentation != nil && gap.menu.presentation?.highlightedAction == nil)
+        gap.hold(x: 0, y: -5.4, ticks: 150)
+        #expect(gap.menu.presentation?.highlightedAction == .seek && gap.actions.isEmpty)
+        gap.hold(x: 0, y: -5.4, ticks: 151)
+        #expect(gap.menu.presentation == nil && gap.actions.isEmpty)
+
+        let interrupted = landing(-5.5, interrupted: true)
+        interrupted.hold(x: 0, y: -5.5, ticks: 299)
+        #expect(interrupted.menu.presentation?.highlightedAction == .seek && interrupted.actions.isEmpty)
+        interrupted.hold(x: 0, y: -5.5, ticks: 1)
+        #expect(interrupted.menu.presentation == nil && interrupted.actions.isEmpty)
+
+        let deliberate = MenuInput()
+        deliberate.openMenu()
+        deliberate.hold(x: 0, y: 0, ticks: 30)
+        deliberate.move(y: -14, ticks: 18)
+        deliberate.move(y: -6.7, ticks: 18)
+        deliberate.expectSettledSelection(x: 0, y: -6.7, action: .seek, dwellTicks: 120)
+
+        for count in [3, 5] {
+            let input = MenuInput()
+            input.hold(x: 0, y: 0, ticks: 30)
+            for _ in 0..<(count - 1) {
+                input.move(y: -10, ticks: 18)
+                input.move(y: 0, ticks: 18)
+            }
+            input.move(y: -15, ticks: 18)
+            input.move(y: -6, ticks: 18)
+            input.hold(x: 0, y: -6, ticks: 150)
+            #expect(input.menu.presentation?.highlightedAction == .seek && input.actions.isEmpty)
+            input.hold(x: 0, y: -6, ticks: 180)
+            #expect(input.menu.presentation == nil && input.actions.isEmpty)
         }
     }
 
@@ -632,6 +838,10 @@ struct HeadGestureMenuTests {
         private(set) var actions: [HeadGestureMenu.Action] = []
         private var pointing = SIMD2<Double>.zero
         private var tick = 0
+
+        func skipSamples(_ ticks: Int) {
+            tick += ticks
+        }
 
         func openMenu() {
             hold(x: 0, y: 0, ticks: 20)

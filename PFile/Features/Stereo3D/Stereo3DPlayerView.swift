@@ -1,4 +1,5 @@
 #if !targetEnvironment(simulator)
+import MediaPlayer
 import MetalKit
 import SwiftUI
 
@@ -48,14 +49,21 @@ struct Stereo3DPlayerView: View {
             }
             if !viewModel.isBrowsing {
                 HeadGestureMenuView(menu: viewModel.headGestureMenu, eyeShift: viewModel.eyeShift) {
-                    guard viewModel.errorMessage == nil else { return nil }
-                    return (
+                    (
                         viewModel.wantsToPlay,
-                        Self.timeLabel(viewModel.displayedPosition),
-                        Self.timeLabel(viewModel.duration)
+                        viewModel.errorMessage == nil ? viewModel.displayedPosition : nil,
+                        viewModel.duration,
+                        viewModel.adjustmentLabel
                     )
                 }
             }
+        }
+        .background {
+            StereoVolumeView(viewModel: viewModel)
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .preferredColorScheme(.dark)
         .statusBarHidden()
@@ -118,7 +126,7 @@ struct Stereo3DPlayerView: View {
                         Image(systemName: viewModel.wantsToPlay ? "pause.fill" : "play.fill")
                     }
                     .accessibilityLabel(viewModel.wantsToPlay ? "一時停止" : "再生")
-                    Text(Self.timeLabel(viewModel.displayedPosition))
+                    Text(HeadGestureMenuView.timeLabel(viewModel.displayedPosition))
                     Slider(
                         value: Binding(get: { min(viewModel.displayedPosition, upperBound) },
                                        set: viewModel.setSeekPosition),
@@ -127,7 +135,7 @@ struct Stereo3DPlayerView: View {
                     )
                     .disabled(viewModel.duration <= 0)
                     .accessibilityLabel("再生位置")
-                    Text(Self.timeLabel(viewModel.duration))
+                    Text(HeadGestureMenuView.timeLabel(viewModel.duration))
                 }
                 .monospacedDigit()
                 .padding(12)
@@ -136,14 +144,19 @@ struct Stereo3DPlayerView: View {
         }
         .padding(20)
     }
+}
 
-    private static func timeLabel(_ seconds: Double) -> String {
-        let total = Int(exactly: seconds.rounded(.down)) ?? 0
-        let minutes = (total / 60) % 60
-        let seconds = total % 60
-        return total >= 3600
-            ? String(format: "%d:%02d:%02d", total / 3600, minutes, seconds)
-            : String(format: "%d:%02d", minutes, seconds)
+private struct StereoVolumeView: UIViewRepresentable {
+    let viewModel: Stereo3DPlayerViewModel
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView()
+        view.showsRouteButton = false
+        return view
+    }
+
+    func updateUIView(_ view: MPVolumeView, context: Context) {
+        viewModel.volumeView = view
     }
 }
 

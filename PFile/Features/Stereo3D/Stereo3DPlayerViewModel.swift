@@ -34,6 +34,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private let smbClientManager: SMBClientManager
     private let playbackHistoryService: PlaybackHistoryService
     var headGestureMenu: HeadGestureMenu { list.gesture }
+    @ObservationIgnored weak var volumeView: UIView?
+    private(set) var adjustmentLabel: String?
     @ObservationIgnored private let motionManager = CMMotionManager()
     @ObservationIgnored private var motionSession: UUID?
     @ObservationIgnored private let sessionID = UUID()
@@ -159,6 +161,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         controller?.tearDown()
         controller = nil
         playback = nil
+        duration = 0
         if let client {
             self.client = nil
             Self.disconnect(client)
@@ -415,18 +418,66 @@ final class Stereo3DPlayerViewModel: Identifiable {
             return
         }
 
-        switch headGestureMenu.update(attitude: attitude, screenRight: right, screenUp: up, time: motion.timestamp) {
+        let slider = volumeView?.subviews.compactMap { $0 as? UISlider }.first
+        if headGestureMenu.disabledActions.contains(.volumeUp) != (slider == nil) {
+            if slider == nil {
+                headGestureMenu.disabledActions.formUnion([.volumeUp, .volumeDown])
+            } else {
+                headGestureMenu.disabledActions.subtract([.volumeUp, .volumeDown])
+            }
+        }
+        let previous = headGestureMenu.presentation?.highlightedAction
+        let action = headGestureMenu.update(attitude: attitude, screenRight: right, screenUp: up, time: motion.timestamp)
+        let highlighted = headGestureMenu.presentation?.highlightedAction
+        if (highlighted == .volumeUp || highlighted == .volumeDown),
+           previous != .volumeUp, previous != .volumeDown {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback)
+            try? session.setActive(true)
+        }
+        switch action {
         case .previousVideo: switchVideo(by: -1)
         case .nextVideo: switchVideo(by: 1)
-        case .back: seekByHeadGesture(-10)
         case .togglePlayback: togglePlayback()
-        case .forward: seekByHeadGesture(10)
-        case .backMinute: seekByHeadGesture(-60)
-        case .forwardMinute: seekByHeadGesture(60)
+        case .seek:
+            if let fraction = headGestureMenu.presentation?.seekFraction {
+                seek(to: duration * fraction)
+            }
+        case .volumeUp: changeVolume(by: 0.1, slider: slider)
+        case .volumeDown: changeVolume(by: -0.1, slider: slider)
+        case .brightnessUp: changeBrightness(by: 0.1)
+        case .brightnessDown: changeBrightness(by: -0.1)
         case .showList: showList()
         case .exitStereo: closePlayback()
         default: break
         }
+        updateAdjustmentLabel()
+    }
+
+    private func changeVolume(by amount: Float, slider: UISlider?) {
+        guard let slider else { return }
+        let current = AVAudioSession.sharedInstance().outputVolume
+        slider.setValue(min(1, max(0, current + amount)), animated: false)
+        slider.sendActions(for: .valueChanged)
+    }
+
+    private func changeBrightness(by amount: CGFloat) {
+        let screen = UIScreen.main
+        screen.brightness = min(1, max(0, screen.brightness + amount))
+    }
+
+    private func updateAdjustmentLabel() {
+        let label: String?
+        switch headGestureMenu.presentation?.highlightedAction {
+        case .volumeUp, .volumeDown:
+            let volume = AVAudioSession.sharedInstance().outputVolume
+            label = "音量 \(Int((volume * 100).rounded()))%"
+        case .brightnessUp, .brightnessDown:
+            label = "明るさ \(Int((UIScreen.main.brightness * 100).rounded()))%"
+        default:
+            label = nil
+        }
+        if adjustmentLabel != label { adjustmentLabel = label }
     }
 
     private func showList() {
@@ -452,12 +503,6 @@ final class Stereo3DPlayerViewModel: Identifiable {
         startPlayback()
     }
 
-    private func seekByHeadGesture(_ offset: Double) {
-        guard let controller else { return }
-        let base = controller.isSeeking ? controller.fallbackPositionSeconds : displayedPosition
-        seek(to: base + offset)
-    }
-
     private func connectCallbacks(controller: AVPlayerVideoController, renderer: Stereo3DRealtimeRenderer, id: UUID) {
         controller.onTimeChanged = { [weak self] seconds in
             guard let self, self.playbackID == id else { return }
@@ -466,6 +511,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         controller.onDurationChanged = { [weak self] duration in
             guard let self, self.playbackID == id else { return }
             self.duration = duration
+            self.updateMenuActions()
         }
         controller.onBufferingChanged = { [weak self] buffering in
             guard let self, self.playbackID == id else { return }
@@ -503,13 +549,18 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     private func updateMenuActions(allowsVideoSwitching: Bool = true) {
-        if !hasFrame, errorMessage == nil {
-            headGestureMenu.disabledActions = Set(HeadGestureMenu.items.map(\.action)).subtracting([.showList, .closeMenu, .exitStereo])
-            return
-        }
         var disabled: Set<HeadGestureMenu.Action> = []
-        if errorMessage != nil {
-            disabled = [.togglePlayback, .back, .forward, .backMinute, .forwardMinute]
+        if !hasFrame || errorMessage != nil {
+            disabled.insert(.togglePlayback)
+        }
+        if !hasFrame || errorMessage != nil || duration <= 0 {
+            disabled.insert(.seek)
+        }
+        if !hasFrame, errorMessage == nil {
+            disabled.formUnion([.previousVideo, .nextVideo])
+        }
+        if headGestureMenu.disabledActions.contains(.volumeUp) {
+            disabled.formUnion([.volumeUp, .volumeDown])
         }
         if !allowsVideoSwitching || selection.offset(by: -1) == nil {
             disabled.insert(.previousVideo)

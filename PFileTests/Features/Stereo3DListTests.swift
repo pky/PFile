@@ -1,10 +1,73 @@
 @testable import PFile
 import Foundation
 import simd
+import SwiftData
 import Testing
 
 @MainActor
 struct Stereo3DListTests {
+    @Test("検索結果とリストから開いた3D再生は、元の並びで前後の動画を選び、対応するタブから始まる")
+    func searchAndMediaListPlayback() async throws {
+        let container = try ModelContainer(
+            for: RemoteConnection.self, MediaList.self, MediaFile.self, WatchHistory.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let connection = RemoteConnection(displayName: "映画", serviceType: .smb, startPath: "/映画")
+        context.insert(connection)
+        let sourceID = ContentSource.remote(connection.id).id
+        let lists = ["前", "選択中", "次"].enumerated().map { index, name in
+            let list = MediaList(name: name, scopeID: sourceID, sortOrder: index)
+            context.insert(list)
+            return list
+        }
+        let items = ["C.mov", "A.avi", "B.mp4", "A.m4v"].map { movie($0, in: "/映画/短編") }
+        for (index, item) in items.enumerated() {
+            let file = MediaFile(
+                connectionId: connection.id, path: item.path, name: item.name, itemTypeRaw: "video",
+                addedAt: Date(timeIntervalSince1970: Double(index))
+            )
+            context.insert(file)
+            lists[1].items.append(file)
+        }
+        try context.save()
+        let repository = MediaListRepositoryImpl(context: context)
+        let connections = RemoteConnectionRepositoryImpl(context: context)
+        let tabs = Stereo3DTabs(
+            mediaListRepository: repository, remoteConnectionRepository: connections,
+            watchHistoryRepository: WatchHistoryRepositoryImpl(context: context), thumbnailService: nil
+        )
+        let detail = MediaListDetailViewModel(
+            list: lists[1], repository: repository, remoteConnectionRepository: connections
+        )
+        await detail.load()
+        detail.sortKey = .listAddedAt
+        detail.sortOrder = .descending
+        let selected = try #require(detail.files.first { $0.name == "B.mp4" })
+        let (list, selection) = try #require(tabs.fromMediaList(
+            selected: selected, viewModel: detail, lists: lists, browsePath: "/映画/短編"
+        ))
+        #expect(list.tabID == .list(lists[1].id))
+        #expect((-3...1).compactMap { list.tabTitle(offset: $0) } == ["ブラウズ", "履歴", "前", "選択中", "次"])
+        #expect(selection.offset(by: -1)?.video.item.name == "A.m4v")
+        #expect(selection.offset(by: 1)?.video.item.name == "C.mov")
+
+        let browser = FileBrowserViewModel(
+            connection: connection, fileRepository: MockFileRepository(), startPath: "/映画/短編"
+        )
+        let search = tabs.fromSearch(connection: connection, browser: browser, results: items)
+        let result = try #require(search.selection(for: items[2]))
+        #expect(search.tabTitle() == "検索結果")
+        #expect(search.tabTitle(offset: -1) == nil)
+        #expect(result.offset(by: -1)?.video.item.name == "C.mov")
+        #expect(result.offset(by: 1)?.video.item.name == "A.m4v")
+        search.show(returningTo: result)
+        await search.additionalTabsTask?.value
+        #expect((0...5).compactMap { search.tabTitle(offset: $0) } == ["検索結果", "ブラウズ", "履歴", "前", "選択中", "次"])
+        #expect(search.loadTask == nil)
+        search.suspend()
+    }
+
     enum FolderRetry: CaseIterable {
         case closeMenu, menuTimeout, background
     }
