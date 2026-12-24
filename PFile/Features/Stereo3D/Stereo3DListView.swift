@@ -157,7 +157,7 @@ struct Stereo3DListView: View {
                 Text("リストのタブを読み込めませんでした")
                 Text("メニューを閉じるともう一度読み込みます")
             } else if items.isEmpty {
-                Text(list.tabID == .browse ? "フォルダや動画がありません" : "動画がありません")
+                Text(list.folderPath != nil ? "フォルダや動画がありません" : "動画がありません")
             } else {
                 Text("\(list.page + 1) / \(list.pageCount)").monospacedDigit()
             }

@@ -4,7 +4,7 @@ import UIKit
 
 #if !targetEnvironment(simulator)
 
-/// MP4 / MOV を AVPlayer + AVAssetResourceLoader + AMSMB2 で再生する制御クラス。
+/// AVPlayer で SMB のストリームまたは取得済みのアセットを再生する。
 /// VLC 経路と混ざらないよう AVPlayer 関連の状態と監視をここに閉じ込め、
 /// 再生状態は closure で VideoPlayerViewModel に通知する。
 /// 利用は main 想定で、KVO や時刻監視の通知は main へ marshal する。
@@ -12,27 +12,20 @@ final class AVPlayerVideoController: @unchecked Sendable {
 
     let player = AVPlayer()
 
-    private let dataSource: ByteRangeDataSource
+    private enum Source {
+        case stream(ByteRangeDataSource, contentType: String, fileName: String)
+        case asset(AVAsset)
+    }
+
+    private let source: Source
     private let loaderQueue = DispatchQueue(label: "jp.pky.pfile.av-loader-delegate")
-    private let contentType: String
-    private let fileName: String
     private let startPositionSeconds: Double
     private let ownerID: String
     private let mediaID: String
     private let videoOutput: AVPlayerItemVideoOutput?
-    private lazy var resourceLoader = SMBResourceLoaderDelegate(
-        dataSource: dataSource,
-        contentType: contentType,
-        ownerID: ownerID,
-        mediaID: mediaID
-    ) { [weak self] error in
-        DispatchQueue.main.async {
-            self?.reportFailureOnce(error)
-        }
-    }
-
+    private var resourceLoader: SMBResourceLoaderDelegate?
     private var playerItem: AVPlayerItem?
-    private var asset: AVURLAsset?
+    private var asset: AVAsset?
     private var imageGenerator: AVAssetImageGenerator?
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
@@ -71,9 +64,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
         mediaID: String,
         videoOutput: AVPlayerItemVideoOutput? = nil
     ) {
-        self.dataSource = dataSource
-        self.contentType = contentType
-        self.fileName = fileName
+        source = .stream(dataSource, contentType: contentType, fileName: fileName)
         self.startPositionSeconds = startPositionSeconds
         self.ownerID = ownerID
         self.mediaID = mediaID
@@ -82,20 +73,43 @@ final class AVPlayerVideoController: @unchecked Sendable {
         player.automaticallyWaitsToMinimizeStalling = false
     }
 
+    init(asset: AVAsset, startPositionSeconds: Double, ownerID: String, videoOutput: AVPlayerItemVideoOutput) {
+        source = .asset(asset)
+        self.startPositionSeconds = startPositionSeconds
+        self.ownerID = ownerID
+        mediaID = ownerID
+        self.videoOutput = videoOutput
+    }
+
     // MARK: - ライフサイクル
 
     func load() {
         try? AVAudioSession.sharedInstance().setCategory(.playback)
         try? AVAudioSession.sharedInstance().setActive(true)
 
-        // カスタムスキームにすることで AVPlayer のロードを ResourceLoader へ委譲する。
-        let encodedName = fileName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "stream"
-        guard let url = URL(string: "\(SMBResourceLoaderDelegate.scheme)://stream/\(encodedName)") else {
-            reportFailureOnce(nil)
-            return
+        let asset: AVAsset
+        switch source {
+        case .asset(let prepared):
+            asset = prepared
+        case .stream(let dataSource, let contentType, let fileName):
+            // カスタムスキームにすることで AVPlayer のロードを ResourceLoader へ委譲する。
+            let encodedName = fileName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "stream"
+            guard let url = URL(string: "\(SMBResourceLoaderDelegate.scheme)://stream/\(encodedName)") else {
+                reportFailureOnce(nil)
+                return
+            }
+            let loader = SMBResourceLoaderDelegate(
+                dataSource: dataSource, contentType: contentType, ownerID: ownerID, mediaID: mediaID
+            ) { [weak self] error in
+                DispatchQueue.main.async {
+                    self?.reportFailureOnce(error)
+                }
+            }
+            resourceLoader = loader
+            let stream = AVURLAsset(url: url)
+            stream.resourceLoader.setDelegate(loader, queue: loaderQueue)
+            asset = stream
         }
-        let asset = AVURLAsset(url: url)
-        asset.resourceLoader.setDelegate(resourceLoader, queue: loaderQueue)
         self.asset = asset
 
         // 履歴用の画像サイズと近傍フレームの許容差を維持する。
@@ -150,8 +164,11 @@ final class AVPlayerVideoController: @unchecked Sendable {
         timeControlObservation = nil
         imageGenerator?.cancelAllCGImageGeneration()
         imageGenerator = nil
-        resourceLoader.cancelAllLoadingRequests()
-        asset?.resourceLoader.setDelegate(nil, queue: nil)
+        if let resourceLoader {
+            resourceLoader.cancelAllLoadingRequests()
+            (asset as? AVURLAsset)?.resourceLoader.setDelegate(nil, queue: nil)
+            self.resourceLoader = nil
+        }
         asset?.cancelLoading()
         playerItem?.cancelPendingSeeks()
         player.pause()

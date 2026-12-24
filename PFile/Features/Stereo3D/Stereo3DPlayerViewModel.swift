@@ -3,6 +3,7 @@ import AMSMB2
 import AVFoundation
 import CoreMotion
 import Observation
+import Photos
 import simd
 import UIKit
 
@@ -220,7 +221,6 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     private func savePlaybackProgress() {
         guard hasFrame, hasPlayed, let controller, let playback else { return }
-        let (item, connection) = (playback.item, playback.connection)
         let position = currentPosition(of: controller)
         let duration = self.duration
         let safePosition = max(0, position)
@@ -229,13 +229,13 @@ final class Stereo3DPlayerViewModel: Identifiable {
         resumePositions[playback.location] = resumePosition
         list.markPlayed(selection, location: playback.location)
         let previousSave = historySaveTask
-        historySaveTask = Task { [playbackHistoryService, connection, item] in
+        historySaveTask = Task { [playbackHistoryService, playback] in
             // サムネイル取得を待つ間に次の保存が先に完了するのを防ぐ。
             await previousSave?.value
             await playbackHistoryService.saveProgress(
-                source: .remote(connection.id),
-                connection: connection,
-                item: item,
+                source: playback.source,
+                connection: playback.connection,
+                item: playback.item,
                 currentPositionSeconds: position,
                 durationSeconds: duration,
                 thumbnailData: nil
@@ -298,8 +298,6 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     private func preparePlayback(_ playback: Playback, startPosition: Double, id: UUID) async throws {
-        let item = playback.item
-        let connection = playback.connection
         let videoOutput = AVPlayerItemVideoOutput(
             pixelBufferAttributes: StereoFrameRenderer.bufferAttributes()
         )
@@ -309,6 +307,42 @@ final class Stereo3DPlayerViewModel: Identifiable {
         try await renderer.loadModel()
         try Task.checkCancellation()
 
+        let ownerID = id.uuidString
+        let controller: AVPlayerVideoController
+        if let connection = playback.connection {
+            controller = try await makeSMBController(
+                item: playback.item, connection: connection, startPosition: startPosition,
+                ownerID: ownerID, videoOutput: videoOutput
+            )
+        } else {
+            let asset = try await PhotoVideoRequest().load(path: playback.item.path)
+            try Task.checkCancellation()
+            controller = AVPlayerVideoController(
+                asset: asset, startPositionSeconds: startPosition, ownerID: ownerID, videoOutput: videoOutput
+            )
+        }
+        self.controller = controller
+        connectCallbacks(controller: controller, renderer: renderer, id: id)
+        controller.load()
+        try Task.checkCancellation()
+
+        guard let asset = controller.player.currentItem?.asset,
+              let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw Stereo3DConversionError.unsupportedFormat
+        }
+        try Task.checkCancellation()
+        let (transform, formats) = try await track.load(.preferredTransform, .formatDescriptions)
+        try Task.checkCancellation()
+
+        renderer.configure(transform: transform, format: formats.first)
+        renderer.eyeShift = Float(eyeShift)
+        self.renderer = renderer
+    }
+
+    private func makeSMBController(
+        item: DirectoryItem, connection: RemoteConnection, startPosition: Double,
+        ownerID: String, videoOutput: AVPlayerItemVideoOutput
+    ) async throws -> AVPlayerVideoController {
         let credential = try smbClientManager.loadCredential(for: connection)
         let share = credential.shareName == "/" ? "" : credential.shareName
         let client = try smbClientManager.makeDedicatedClient(for: connection)
@@ -328,7 +362,6 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let fileSize = try await Self.resolveFileSize(item: item, client: client, path: path)
         try Task.checkCancellation()
 
-        let ownerID = id.uuidString
         let dataSource = SMBByteRangeDataSource(client: client, path: path, fileSize: fileSize, ownerID: ownerID)
         let controller = AVPlayerVideoController(
             dataSource: dataSource, contentType: Self.contentType(for: item), fileName: item.name,
@@ -337,23 +370,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
         )
         self.client = client
         self.dataSource = dataSource
-        self.controller = controller
         attached = true
-        connectCallbacks(controller: controller, renderer: renderer, id: id)
-        controller.load()
-        try Task.checkCancellation()
-
-        guard let asset = controller.player.currentItem?.asset,
-              let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw Stereo3DConversionError.unsupportedFormat
-        }
-        try Task.checkCancellation()
-        let (transform, formats) = try await track.load(.preferredTransform, .formatDescriptions)
-        try Task.checkCancellation()
-
-        renderer.configure(transform: transform, format: formats.first)
-        renderer.eyeShift = Float(eyeShift)
-        self.renderer = renderer
+        return controller
     }
 
     private func startHeadMotionIfNeeded() {
@@ -488,7 +506,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     private func switchVideo(by offset: Int) {
         guard isActive, !closeRequested, !isInBackground,
-              hasFrame || errorMessage != nil, setupTask == nil,
+              selection.video.source == .photoLibrary || ((hasFrame || errorMessage != nil) && setupTask == nil),
               let next = selection.offset(by: offset) else { return }
         stopPlayback()
         selection = next
@@ -553,7 +571,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         if !hasFrame || errorMessage != nil || duration <= 0 {
             disabled.insert(.seek)
         }
-        if !hasFrame, errorMessage == nil {
+        if !hasFrame, errorMessage == nil, selection.video.source != .photoLibrary {
             disabled.formUnion([.previousVideo, .nextVideo])
         }
         if headGestureMenu.disabledActions.contains(.volumeUp) {
@@ -616,6 +634,56 @@ final class Stereo3DPlayerViewModel: Identifiable {
                 try await client.disconnectShare(gracefully: true)
             }
         }
+    }
+}
+
+@MainActor
+private final class PhotoVideoRequest {
+    private let manager = PHImageManager.default()
+    private var requestID: PHImageRequestID?
+    private var continuation: CheckedContinuation<AVAsset, Error>?
+
+    func load(path: String) async throws -> AVAsset {
+        try Task.checkCancellation()
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited,
+              let id = PhotoAssetItem.assetID(from: path),
+              let video = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+              video.mediaType == .video else { throw CocoaError(.fileReadNoSuchFile) }
+
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                self.continuation = continuation
+                requestID = manager.requestAVAsset(forVideo: video, options: options) { asset, _, info in
+                    let failed = info?[PHImageErrorKey] != nil || info?[PHImageCancelledKey] as? Bool == true
+                    Task { @MainActor in
+                        if let asset, !failed {
+                            self.finish(.success(asset))
+                        } else {
+                            self.finish(.failure(CocoaError(.fileReadUnknown)))
+                        }
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                if let requestID = self.requestID {
+                    self.manager.cancelImageRequest(requestID)
+                }
+                self.finish(.failure(CancellationError()))
+            }
+        }
+    }
+
+    // キャンセルと取得完了が競合しても、先に処理した結果だけを返す。
+    private func finish(_ result: Result<AVAsset, Error>) {
+        guard let continuation else { return }
+        self.continuation = nil
+        requestID = nil
+        continuation.resume(with: result)
     }
 }
 #endif

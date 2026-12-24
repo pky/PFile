@@ -369,7 +369,7 @@ struct MediaListDetailView: View {
 #if !targetEnvironment(simulator)
     @ViewBuilder
     private func stereoPlaybackButton(file: MediaFile, viewModel: MediaListDetailViewModel) -> some View {
-        if Stereo3DTabs.mediaConnection(for: file, viewModel: viewModel) != nil {
+        if Stereo3DTabs.mediaSource(for: file, viewModel: viewModel) != nil {
             Button {
                 guard let (list, selection) = Stereo3DTabs(environment: appEnvironment).fromMediaList(
                     selected: file, viewModel: viewModel, lists: stereoLists, browsePath: stereoBrowsePath

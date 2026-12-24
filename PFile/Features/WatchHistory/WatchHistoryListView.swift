@@ -194,10 +194,7 @@ struct WatchHistoryListView: View {
             await viewModel.loadThumbnail(for: history)
         }
 #if !targetEnvironment(simulator)
-        if !history.isDeleted, history.modelContext != nil,
-           let connection = viewModel.sourceConnection(for: history),
-           !connection.isDeleted, connection.modelContext != nil, connection.serviceType == .smb,
-           Stereo3DList.supports(history.fileName) {
+        if Stereo3DTabs.historySource(for: history, viewModel: viewModel) != nil {
             button.contextMenu {
                 Button {
                     openStereo3DHistory(history, viewModel: viewModel)

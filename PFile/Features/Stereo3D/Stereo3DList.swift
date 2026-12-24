@@ -8,25 +8,27 @@ import UIKit
 final class Stereo3DList {
     struct Playback {
         let item: DirectoryItem
-        let connection: RemoteConnection
+        let connection: RemoteConnection?
         let startPosition: Double
         let resumesPlayback: Bool
 
-        var location: VideoLocation { VideoLocation(connectionID: connection.id, path: item.path) }
+        var source: ContentSource { ContentSource(stereoConnection: connection) }
+        var location: VideoLocation { VideoLocation(source: source, path: item.path) }
     }
 
     struct VideoLocation: Hashable {
-        let connectionID: UUID
+        let source: ContentSource
         let path: String
     }
 
     struct Video {
         let item: DirectoryItem
-        let connection: RemoteConnection
+        let connection: RemoteConnection?
         var storedThumbnail: Data? = nil
         let resolve: @MainActor () async -> Playback
 
-        var location: VideoLocation { VideoLocation(connectionID: connection.id, path: item.path) }
+        var source: ContentSource { ContentSource(stereoConnection: connection) }
+        var location: VideoLocation { VideoLocation(source: source, path: item.path) }
     }
 
     struct Selection {
@@ -120,9 +122,9 @@ final class Stereo3DList {
         self.browse = browse
         rootPath = browse?.connection.startPath
         savedFolder = browse?.initialPath
-        if tabs[tabIndex].id == .browse {
-            folderPath = browse?.initialPath
-            setBrowseItems(browse?.initialItems ?? [])
+        if tabs[tabIndex].id == .browse, let browse {
+            folderPath = browse.initialPath
+            setBrowseItems(browse.initialItems ?? [])
         } else if case .videos(let initial, _) = tabs[tabIndex].content {
             setVideos(initial)
         }
@@ -148,7 +150,7 @@ final class Stereo3DList {
 
     var contentKind: String {
         switch tabID {
-        case .browse: "フォルダ"
+        case .browse: browse == nil ? ContentSource.photoLibrary.displayName : "フォルダ"
         case .history: "履歴"
         case .list: "リスト"
         }
@@ -426,7 +428,7 @@ final class Stereo3DList {
     }
 
     private func setVideos(_ videos: [Video]) {
-        videosInTab = videos.filter { $0.item.isVideo && Self.supports($0.item.name) }
+        videosInTab = videos.filter { $0.item.isVideo && ($0.source == .photoLibrary || Self.supports($0.item.name)) }
         items = videosInTab.map(\.item)
     }
 
@@ -462,7 +464,7 @@ final class Stereo3DList {
         thumbnailManager = manager
         thumbnailTasks = pageItems.compactMap { item in
             guard let video = video(for: item) else { return nil }
-            let source = ContentSource.remote(video.connection.id)
+            let source = video.source
             return Task { [weak self] in
                 guard !Task.isCancelled else { return }
                 let image = provider?.thumbnail(for: source, item: item)
@@ -479,5 +481,11 @@ final class Stereo3DList {
                 if let loaded { self?.pageThumbnails[item.id] = loaded }
             }
         }
+    }
+}
+
+extension ContentSource {
+    init(stereoConnection: RemoteConnection?) {
+        self = stereoConnection.map { .remote($0.id) } ?? .photoLibrary
     }
 }
