@@ -9,6 +9,9 @@ struct PhotoLibraryBrowserView: View {
     var isActive: Bool = true
     @State private var viewModel = PhotoLibraryBrowserViewModel()
     @State private var selectedRoute: MediaViewerRoute?
+#if !targetEnvironment(simulator)
+    @State private var stereo3DPlayer: Stereo3DPlayerViewModel?
+#endif
     @State private var showAddToListSheet = false
     @State private var orientationContextID = UUID()
 
@@ -65,6 +68,11 @@ struct PhotoLibraryBrowserView: View {
         .fullScreenCover(item: $selectedRoute) { route in
             MediaViewerContainerView(route: route)
         }
+#if !targetEnvironment(simulator)
+        .fullScreenCover(item: $stereo3DPlayer) { player in
+            Stereo3DPlayerView(viewModel: player)
+        }
+#endif
         .sheet(isPresented: $showAddToListSheet) {
             AddToListSheet(
                 items: viewModel.selectedItems,
@@ -221,12 +229,9 @@ struct PhotoLibraryBrowserView: View {
                     listRowContent(asset: asset, showDetail: showDetail)
                 }
             } else {
-                Button {
-                    open(asset)
-                } label: {
+                assetButton(asset) {
                     listRowContent(asset: asset, showDetail: showDetail)
                 }
-                .buttonStyle(.plain)
             }
         }
         .scrollContentBackground(.hidden)
@@ -242,17 +247,42 @@ struct PhotoLibraryBrowserView: View {
                             photoGridCell(asset: asset)
                         }
                     } else {
-                        Button {
-                            open(asset)
-                        } label: {
+                        assetButton(asset) {
                             photoGridCell(asset: asset)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
             .padding(8)
         }
+    }
+
+    @ViewBuilder
+    private func assetButton<Content: View>(_ asset: PhotoAssetItem, @ViewBuilder label: () -> Content) -> some View {
+        let button = Button { open(asset) } label: { label() }
+            .buttonStyle(.plain)
+#if !targetEnvironment(simulator)
+        if asset.mediaType == .video {
+            button.contextMenu {
+                Button {
+                    let list = Stereo3DTabs(environment: appEnvironment).fromPhotoLibrary(items: viewModel.videoItems)
+                    let location = Stereo3DList.VideoLocation(source: .photoLibrary, path: asset.assetPath)
+                    guard let selection = list.selection(at: location) else { return }
+                    stereo3DPlayer = Stereo3DPlayerViewModel(
+                        list: list, selection: selection,
+                        smbClientManager: appEnvironment.smbClientManager,
+                        playbackHistoryService: appEnvironment.playbackHistoryService
+                    )
+                } label: {
+                    Label("3D で再生", systemImage: "eyeglasses")
+                }
+            }
+        } else {
+            button
+        }
+#else
+        button
+#endif
     }
 
     private func listRowContent(asset: PhotoAssetItem, showDetail: Bool) -> some View {

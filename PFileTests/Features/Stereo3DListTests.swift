@@ -68,6 +68,85 @@ struct Stereo3DListTests {
         search.suspend()
     }
 
+    @Test("フォトライブラリの履歴とリストでは写真とNASを除き、元の順番と視聴位置で再生する")
+    func photoLibraryHistoryAndMediaListPlayback() async throws {
+        let container = try ModelContainer(
+            for: RemoteConnection.self, MediaList.self, MediaFile.self, WatchHistory.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let connection = RemoteConnection(displayName: "映画", serviceType: .smb, startPath: "/映画")
+        context.insert(connection)
+        let source = ContentSource.photoLibrary
+        let list = MediaList(name: "動画", scopeID: source.id, sortOrder: 0)
+        context.insert(list)
+        let paths = ["phasset://C", "phasset://B", "phasset://A"]
+        for (index, path) in paths.enumerated() {
+            let date = Date(timeIntervalSince1970: Double(index * 2))
+            let file = MediaFile(
+                connectionId: source.storageUUID, sourceID: source.id, path: path,
+                name: "撮影日時\(index)", itemTypeRaw: "video", addedAt: date
+            )
+            context.insert(file)
+            list.items.append(file)
+            let history = WatchHistory(
+                sourceID: source.id, filePath: path, fileName: file.name, lastPositionSeconds: 42
+            )
+            history.watchedAt = date
+            context.insert(history)
+        }
+        let photo = MediaFile(
+            connectionId: source.storageUUID, sourceID: source.id, path: "phasset://写真",
+            name: "撮影日時", itemTypeRaw: "image", addedAt: Date(timeIntervalSince1970: 1)
+        )
+        let remote = MediaFile(
+            connectionId: connection.id, path: paths[1], name: "映画.mp4", itemTypeRaw: "video",
+            addedAt: Date(timeIntervalSince1970: 3)
+        )
+        context.insert(photo)
+        context.insert(remote)
+        list.items.append(contentsOf: [photo, remote])
+        context.insert(WatchHistory(
+            connection: connection, filePath: paths[1], fileName: remote.name, lastPositionSeconds: 99
+        ))
+        try context.save()
+        let repository = MediaListRepositoryImpl(context: context)
+        let connections = RemoteConnectionRepositoryImpl(context: context)
+        let histories = WatchHistoryRepositoryImpl(context: context)
+        let tabs = Stereo3DTabs(
+            mediaListRepository: repository, remoteConnectionRepository: connections,
+            watchHistoryRepository: histories, thumbnailService: nil
+        )
+        let detail = MediaListDetailViewModel(
+            list: list, repository: repository, remoteConnectionRepository: connections
+        )
+        await detail.load()
+        detail.sortKey = .listAddedAt
+        detail.sortOrder = .ascending
+        let selected = try #require(detail.files.first { $0.sourceID == source.id && $0.path == paths[1] })
+        let (_, fromList) = try #require(tabs.fromMediaList(
+            selected: selected, viewModel: detail, lists: [list], browsePath: nil
+        ))
+        let history = WatchHistoryListViewModel(
+            watchHistoryRepository: histories, remoteConnectionRepository: connections
+        )
+        await history.load()
+        let entry = try #require(history.histories.first { $0.sourceID == source.id && $0.filePath == paths[1] })
+        let (_, fromHistory) = try #require(tabs.fromHistory(
+            sourceID: source.id, browsePath: nil, selected: entry, viewModel: history
+        ))
+        let resumes = UserDefaults.standard.object(forKey: "Settings.resumePlayback") as? Bool ?? true
+        for selection in [fromList, fromHistory] {
+            let expected = selection.tab == .history ? Array(paths.reversed()) : paths
+            #expect(selection.videos.map { $0.item.path } == expected)
+            #expect(selection.offset(by: -1)?.video.item.path == expected[0])
+            #expect(selection.offset(by: 1)?.video.item.path == expected[2])
+            let playback = await selection.video.resolve()
+            #expect(playback.connection == nil)
+            #expect(playback.startPosition == (resumes ? 42 : 0))
+        }
+    }
+
     enum FolderRetry: CaseIterable {
         case closeMenu, menuTimeout, background
     }

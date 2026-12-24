@@ -27,30 +27,43 @@ struct Stereo3DTabs {
         self.thumbnailService = thumbnailService
     }
 
+    struct Source {
+        let connection: RemoteConnection?
+        var content: ContentSource { ContentSource(stereoConnection: connection) }
+        var isAvailable: Bool { connection.map { !$0.isDeleted && $0.modelContext != nil } ?? true }
+    }
+
     func fromBrowser(
         connection: RemoteConnection, browser: FileBrowserViewModel
     ) -> Stereo3DList {
-        makeList(
+        let source = Source(connection: connection)
+        return makeList(
             browse: browseTab(connection: connection, path: browser.currentPath, browser: browser),
-            history: historyTab(connection: connection),
-            connection: connection, initialTab: .browse
+            history: historyTab(source: source), source: source, initialTab: .browse
+        )
+    }
+
+    func fromPhotoLibrary(items: [DirectoryItem]) -> Stereo3DList {
+        let source = Source(connection: nil)
+        return makeList(
+            browse: photoBrowseTab(initial: items), history: historyTab(source: source),
+            source: source, initialTab: .browse
         )
     }
 
     func fromSearch(
         connection: RemoteConnection, browser: FileBrowserViewModel, results: [DirectoryItem]
     ) -> Stereo3DList {
-        let sourceID = ContentSource.remote(connection.id).id
+        let source = Source(connection: connection)
         let videos = results.map { item in
             Stereo3DList.Video(item: item, connection: connection) {
-                await playback(item, connection: connection, sourceID: sourceID)
+                await playback(item, source: source)
             }
         }
         let search = Stereo3DList.Tab(id: .list(UUID()), title: "検索結果", content: .videos(initial: videos))
         return makeList(
             browse: browseTab(connection: connection, path: browser.currentPath, browser: browser),
-            history: historyTab(connection: connection), connection: connection, initialTab: search.id,
-            search: search
+            history: historyTab(source: source), source: source, initialTab: search.id, search: search
         )
     }
 
@@ -59,56 +72,59 @@ struct Stereo3DTabs {
     ) -> (Stereo3DList, Stereo3DList.Selection)? {
         let current = viewModel.list
         guard !current.isDeleted, current.modelContext != nil,
-              let connection = Self.mediaConnection(for: selected, viewModel: viewModel) else { return nil }
-        let sourceID = ContentSource.remote(connection.id).id
+              let source = Self.mediaSource(for: selected, viewModel: viewModel) else { return nil }
         let tabs = [
-            browseTab(connection: connection, path: browsePath ?? connection.startPath),
-            historyTab(connection: connection)
-        ] + mediaListTabs(lists, connection: connection, sourceID: sourceID, initial: viewModel)
+            browseTab(source: source, path: browsePath), historyTab(source: source)
+        ] + mediaListTabs(lists, source: source, initial: viewModel)
         let initialTab = MainTab.list(current.id)
         guard tabs.contains(where: { $0.id == initialTab }) else { return nil }
         let list = Stereo3DList(tabs: tabs, initialTab: initialTab, thumbnailService: thumbnailService)
-        let location = Stereo3DList.VideoLocation(connectionID: connection.id, path: selected.path)
+        let location = Stereo3DList.VideoLocation(source: source.content, path: selected.path)
         guard let selection = list.selection(at: location) else { return nil }
         return (list, selection)
     }
 
-    static func mediaConnection(
-        for file: MediaFile, viewModel: MediaListDetailViewModel
-    ) -> RemoteConnection? {
-        guard !file.isDeleted, file.modelContext != nil, file.itemTypeRaw == "video",
-              Stereo3DList.supports(file.name), let connection = viewModel.sourceConnection(for: file),
-              !connection.isDeleted, connection.modelContext != nil, connection.serviceType == .smb,
+    static func mediaSource(for file: MediaFile, viewModel: MediaListDetailViewModel) -> Source? {
+        guard !file.isDeleted, file.modelContext != nil, file.itemTypeRaw == "video" else { return nil }
+        if file.sourceID == ContentSource.photoLibrary.id { return Source(connection: nil) }
+        guard let connection = viewModel.sourceConnection(for: file),
               file.sourceID == ContentSource.remote(connection.id).id
                 || (file.sourceID.isEmpty && file.connectionId == connection.id) else { return nil }
-        return connection
+        return remoteSource(connection, name: file.name)
+    }
+
+    static func historySource(for history: WatchHistory, viewModel: WatchHistoryListViewModel) -> Source? {
+        guard !history.isDeleted, history.modelContext != nil else { return nil }
+        if history.sourceID == ContentSource.photoLibrary.id { return Source(connection: nil) }
+        guard let connection = viewModel.sourceConnection(for: history),
+              history.sourceID.isEmpty || ContentSource.from(id: history.sourceID) == .remote(connection.id)
+        else { return nil }
+        return remoteSource(connection, name: history.fileName)
+    }
+
+    private static func remoteSource(_ connection: RemoteConnection, name: String) -> Source? {
+        let source = Source(connection: connection)
+        guard source.isAvailable, connection.serviceType == .smb, Stereo3DList.supports(name) else { return nil }
+        return source
     }
 
     func fromHistory(
         sourceID: String?, browsePath: String?, selected: WatchHistory, viewModel: WatchHistoryListViewModel
     ) -> (Stereo3DList, Stereo3DList.Selection)? {
-        guard !selected.isDeleted, selected.modelContext != nil,
-              let connection = viewModel.sourceConnection(for: selected),
-              isAvailable(connection), connection.serviceType == .smb else { return nil }
-        let scope: RemoteConnection?
-        if let sourceID {
-            guard sourceID == ContentSource.remote(connection.id).id else { return nil }
-            scope = connection
-        } else {
-            scope = nil
-        }
-
+        guard let source = Self.historySource(for: selected, viewModel: viewModel),
+              sourceID == nil || sourceID == source.content.id else { return nil }
+        let scope = sourceID == nil && source.connection != nil ? nil : source
         let initial = viewModel.histories.compactMap { history -> (id: UUID, video: Stereo3DList.Video)? in
             guard let video = historyVideo(history, scopedTo: scope, viewModel: viewModel) else { return nil }
             return (history.id, video)
         }
         guard let item = initial.first(where: { $0.id == selected.id })?.video.item else { return nil }
-        let history = historyTab(connection: scope, initial: initial.map(\.video))
+        let history = historyTab(source: scope, initial: initial.map(\.video))
         let list: Stereo3DList
         if let scope {
             list = makeList(
-                browse: browseTab(connection: scope, path: browsePath ?? scope.startPath),
-                history: history, connection: scope, initialTab: .history
+                browse: browseTab(source: scope, path: browsePath),
+                history: history, source: scope, initialTab: .history
             )
         } else {
             list = Stereo3DList(tabs: [history], initialTab: .history, thumbnailService: thumbnailService)
@@ -118,19 +134,37 @@ struct Stereo3DTabs {
     }
 
     private func makeList(
-        browse: Stereo3DList.Tab, history: Stereo3DList.Tab, connection: RemoteConnection, initialTab: MainTab,
+        browse: Stereo3DList.Tab, history: Stereo3DList.Tab, source: Source, initialTab: MainTab,
         search: Stereo3DList.Tab? = nil
     ) -> Stereo3DList {
-        let sourceID = ContentSource.remote(connection.id).id
-        return Stereo3DList(
+        Stereo3DList(
             tabs: [search].compactMap { $0 } + [browse, history], initialTab: initialTab,
             loadAdditionalTabs: {
-                let lists = try await mediaListRepository.fetchLists(in: sourceID)
+                let lists = try await mediaListRepository.fetchLists(in: source.content.id)
                 try Task.checkCancellation()
-                return mediaListTabs(lists, connection: connection, sourceID: sourceID)
+                return mediaListTabs(lists, source: source)
             },
             thumbnailService: thumbnailService
         )
+    }
+
+    private func browseTab(source: Source, path: String?) -> Stereo3DList.Tab {
+        guard let connection = source.connection else { return photoBrowseTab() }
+        return browseTab(connection: connection, path: path ?? connection.startPath)
+    }
+
+    private func photoBrowseTab(initial: [DirectoryItem] = []) -> Stereo3DList.Tab {
+        let source = Source(connection: nil)
+        func videos(_ items: [DirectoryItem]) -> [Stereo3DList.Video] {
+            items.map { item in
+                Stereo3DList.Video(item: item, connection: nil) { await playback(item, source: source) }
+            }
+        }
+        return .init(id: .browse, title: "ブラウズ", content: .videos(initial: videos(initial), load: {
+            let browser = PhotoLibraryBrowserViewModel()
+            await browser.prepare()
+            return videos(browser.videoItems)
+        }))
     }
 
     private func browseTab(
@@ -138,11 +172,11 @@ struct Stereo3DTabs {
     ) -> Stereo3DList.Tab {
         let sortKey = browser?.sortKey
         let sortOrder = browser?.sortOrder
-        let sourceID = ContentSource.remote(connection.id).id
+        let source = Source(connection: connection)
         let browse = Stereo3DList.Browse(
             connection: connection, initialPath: path, initialItems: browser?.filteredItems,
             makeBrowser: { path in
-                guard isAvailable(connection) else { return nil }
+                guard source.isAvailable else { return nil }
                 let manager = SMBClientManager()
                 guard let repository = try? SMBFileRepository(connection: connection, clientManager: manager) else {
                     return nil
@@ -156,70 +190,66 @@ struct Stereo3DTabs {
                 if let sortOrder { browser.sortOrder = sortOrder }
                 return browser
             },
-            resolveVideo: { item in await playback(item, connection: connection, sourceID: sourceID) }
+            resolveVideo: { item in await playback(item, source: source) }
         )
         return .init(id: .browse, title: "ブラウズ", content: .browse(browse))
     }
 
-    private func historyTab(connection: RemoteConnection?, initial: [Stereo3DList.Video] = []) -> Stereo3DList.Tab {
-        let sourceID = connection.map { ContentSource.remote($0.id).id }
-        return .init(id: .history, title: "履歴", content: .videos(initial: initial, load: {
+    private func historyTab(source: Source?, initial: [Stereo3DList.Video] = []) -> Stereo3DList.Tab {
+        .init(id: .history, title: "履歴", content: .videos(initial: initial, load: {
             let viewModel = WatchHistoryListViewModel(
                 watchHistoryRepository: watchHistoryRepository,
                 remoteConnectionRepository: remoteConnectionRepository
             )
-            await viewModel.load(sourceID: sourceID)
+            await viewModel.load(sourceID: source?.content.id)
             try Task.checkCancellation()
             guard viewModel.errorMessage == nil else { throw CocoaError(.fileReadUnknown) }
-            return viewModel.histories.compactMap { historyVideo($0, scopedTo: connection, viewModel: viewModel) }
+            return viewModel.histories.compactMap { historyVideo($0, scopedTo: source, viewModel: viewModel) }
         }))
     }
 
     private func historyVideo(
-        _ history: WatchHistory, scopedTo scope: RemoteConnection?, viewModel: WatchHistoryListViewModel
+        _ history: WatchHistory, scopedTo scope: Source?, viewModel: WatchHistoryListViewModel
     ) -> Stereo3DList.Video? {
-        guard !history.isDeleted, history.modelContext != nil,
-              let connection = viewModel.sourceConnection(for: history),
-              isAvailable(connection), connection.serviceType == .smb,
-              history.sourceID.isEmpty || ContentSource.from(id: history.sourceID) == .remote(connection.id),
-              scope == nil || (scope.map(isAvailable) == true && scope?.id == connection.id) else { return nil }
+        guard let source = Self.historySource(for: history, viewModel: viewModel),
+              scope.map({ $0.isAvailable && $0.content == source.content }) ?? (source.connection != nil)
+        else { return nil }
         let item = history.toDirectoryItem()
-        guard item.isVideo, Stereo3DList.supports(item.name) else { return nil }
         let fallback = Stereo3DList.Playback(
-            item: item, connection: connection, startPosition: history.lastPositionSeconds, resumesPlayback: true
+            item: item, connection: source.connection, startPosition: history.lastPositionSeconds, resumesPlayback: true
         )
-        return .init(item: item, connection: connection, storedThumbnail: history.thumbnailData) {
+        return .init(item: item, connection: source.connection, storedThumbnail: history.thumbnailData) {
+            guard source.connection != nil else { return await playback(item, source: source) }
             guard !Task.isCancelled, !history.isDeleted, history.modelContext != nil,
-                  isAvailable(connection) else { return fallback }
+                  source.isAvailable else { return fallback }
             let resolved = await resolveUsingSMB { manager in
                 await viewModel.resolvePlayableHistory(history, smbClientManager: manager)
             }
             guard !Task.isCancelled, !resolved.isDeleted, resolved.modelContext != nil else { return fallback }
             return .init(
-                item: resolved.toDirectoryItem(), connection: connection,
+                item: resolved.toDirectoryItem(), connection: source.connection,
                 startPosition: resolved.lastPositionSeconds, resumesPlayback: true
             )
         }
     }
 
     private func mediaListTabs(
-        _ lists: [MediaList], connection: RemoteConnection, sourceID: String,
-        initial: MediaListDetailViewModel? = nil
+        _ lists: [MediaList], source: Source, initial: MediaListDetailViewModel? = nil
     ) -> [Stereo3DList.Tab] {
         lists.compactMap { list in
-            guard !list.isDeleted, list.modelContext != nil, list.scopeID == sourceID else { return nil }
+            guard !list.isDeleted, list.modelContext != nil, list.scopeID == source.content.id else { return nil }
             let videos = initial.flatMap { viewModel in
-                viewModel.list.id == list.id ? mediaVideos(viewModel, connection: connection, sourceID: sourceID) : nil
+                viewModel.list.id == list.id ? mediaVideos(viewModel, source: source) : nil
             } ?? []
-            return mediaListTab(list, connection: connection, sourceID: sourceID, initial: videos)
+            return mediaListTab(list, source: source, initial: videos)
         }
     }
 
     private func mediaListTab(
-        _ list: MediaList, connection: RemoteConnection, sourceID: String, initial: [Stereo3DList.Video]
+        _ list: MediaList, source: Source, initial: [Stereo3DList.Video]
     ) -> Stereo3DList.Tab {
         .init(id: .list(list.id), title: list.name, content: .videos(initial: initial, load: {
-            guard !list.isDeleted, list.modelContext != nil, isAvailable(connection) else {
+            guard !list.isDeleted, list.modelContext != nil, source.isAvailable else {
                 throw CocoaError(.fileReadNoSuchFile)
             }
             let viewModel = MediaListDetailViewModel(
@@ -229,35 +259,38 @@ struct Stereo3DTabs {
             )
             await viewModel.load()
             try Task.checkCancellation()
-            guard !list.isDeleted, list.modelContext != nil, isAvailable(connection),
-                  let loadedConnection = viewModel.connections[connection.id], isAvailable(loadedConnection) else {
+            guard !list.isDeleted, list.modelContext != nil, source.isAvailable else {
                 throw CocoaError(.fileReadUnknown)
             }
-            return mediaVideos(viewModel, connection: connection, sourceID: sourceID)
+            if let connection = source.connection {
+                guard let loaded = viewModel.connections[connection.id], Source(connection: loaded).isAvailable else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+            }
+            return mediaVideos(viewModel, source: source)
         }))
     }
 
     private func mediaVideos(
-        _ viewModel: MediaListDetailViewModel, connection: RemoteConnection, sourceID: String
+        _ viewModel: MediaListDetailViewModel, source: Source
     ) -> [Stereo3DList.Video] {
         let list = viewModel.list
         return viewModel.files.compactMap { file in
-            guard let source = Self.mediaConnection(for: file, viewModel: viewModel),
-                  source.id == connection.id else { return nil }
+            guard Self.mediaSource(for: file, viewModel: viewModel)?.content == source.content else { return nil }
             let item = file.toDirectoryItem()
-            return .init(item: item, connection: connection) {
-                guard !Task.isCancelled, !file.isDeleted, file.modelContext != nil,
-                      !list.isDeleted, list.modelContext != nil, isAvailable(connection),
+            return .init(item: item, connection: source.connection) {
+                guard source.connection != nil, !Task.isCancelled, !file.isDeleted, file.modelContext != nil,
+                      !list.isDeleted, list.modelContext != nil, source.isAvailable,
                       viewModel.files.allSatisfy({ !$0.isDeleted && $0.modelContext != nil }) else {
-                    return await playback(item, connection: connection, sourceID: sourceID)
+                    return await playback(item, source: source)
                 }
                 let resolved = await resolveUsingSMB { manager in
                     await viewModel.resolvePlayableFile(file, smbClientManager: manager)
                 }
                 guard !Task.isCancelled, !resolved.isDeleted, resolved.modelContext != nil else {
-                    return await playback(item, connection: connection, sourceID: sourceID)
+                    return await playback(item, source: source)
                 }
-                return await playback(resolved.toDirectoryItem(), connection: connection, sourceID: resolved.sourceID)
+                return await playback(resolved.toDirectoryItem(), source: source)
             }
         }
     }
@@ -273,16 +306,12 @@ struct Stereo3DTabs {
     }
 
     private func playback(
-        _ item: DirectoryItem, connection: RemoteConnection, sourceID: String
+        _ item: DirectoryItem, source: Source
     ) async -> Stereo3DList.Playback {
         let resumes = UserDefaults.standard.object(forKey: "Settings.resumePlayback") as? Bool ?? true
         let position = resumes && !Task.isCancelled ? (try? await watchHistoryRepository.fetchLastPosition(
-            sourceID: sourceID, filePath: item.path, fileId: item.fileId
+            sourceID: source.content.id, filePath: item.path, fileId: item.fileId
         )) ?? 0 : 0
-        return .init(item: item, connection: connection, startPosition: position, resumesPlayback: resumes)
-    }
-
-    private func isAvailable(_ connection: RemoteConnection) -> Bool {
-        !connection.isDeleted && connection.modelContext != nil
+        return .init(item: item, connection: source.connection, startPosition: position, resumesPlayback: resumes)
     }
 }
