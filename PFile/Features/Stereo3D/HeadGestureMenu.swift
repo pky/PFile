@@ -44,8 +44,10 @@ final class HeadGestureMenu {
     @ObservationIgnored private var neutral: simd_quatd?
     @ObservationIgnored private var screenAxes: (right: SIMD3<Double>, up: SIMD3<Double>)?
     @ObservationIgnored private var lastSampleTime: TimeInterval?
-    @ObservationIgnored private var armed = true
-    @ObservationIgnored private var tiltDuration: TimeInterval?
+    @ObservationIgnored private var isHeadDown = false
+    @ObservationIgnored private var completedNods = 0
+    @ObservationIgnored private var nodPhaseDuration: TimeInterval = 0
+    @ObservationIgnored private var settlingAngles: SIMD2<Double>?
     @ObservationIgnored private var cursorOrigin: SIMD2<Double>?
     @ObservationIgnored private var selectionDuration: TimeInterval = 0
 
@@ -53,7 +55,7 @@ final class HeadGestureMenu {
         attitude: simd_quatd, screenRight: SIMD3<Double>, screenUp: SIMD3<Double>, time: TimeInterval
     ) -> Action? {
         if let screenAxes, screenAxes.right != screenRight || screenAxes.up != screenUp {
-            reset()
+            close()
         }
         screenAxes = (screenRight, screenUp)
 
@@ -66,55 +68,80 @@ final class HeadGestureMenu {
             return nil
         }
 
-        let tilt = Self.tilt(from: neutral, to: attitude, right: screenRight, up: screenUp)
+        // 寝た姿勢でも同じ動きで使えるように、重力でなく画面の向きを基準に測る。
+        let angles = Self.pointingAngles(neutral.inverse * attitude, right: screenRight, up: screenUp)
         if let presentation {
-            var offset = SIMD2<Double>.zero
-            if cursorOrigin != nil || tilt < 15 * .pi / 180 {
-                let angles = Self.pointingAngles(neutral.inverse * attitude, right: screenRight, up: screenUp)
-                guard let origin = cursorOrigin else {
-                    cursorOrigin = angles
+            guard let cursorOrigin else {
+                // うなずき続けている間に項目を選ばないように、頭が止まってからその向きを中央にする。
+                guard let settling = settlingAngles, simd_distance(settling, angles) <= 2 * .pi / 180 else {
+                    settlingAngles = angles
                     selectionDuration = 0
                     return nil
                 }
-                offset = angles - origin
+                selectionDuration += continuousTime
+                if selectionDuration + 1e-9 >= 0.4 {
+                    self.cursorOrigin = angles
+                    selectionDuration = 0
+                }
+                return nil
             }
-            return updateSelection(presentation, offset: offset, elapsed: continuousTime)
+            return updateSelection(presentation, offset: angles - cursorOrigin, elapsed: continuousTime)
         }
 
-        let isTilted = tilt >= 20 * .pi / 180 - 1e-9
-        if !isTilted || !armed {
-            self.neutral = simd_slerp(neutral, attitude, -expm1(-elapsed / 3))
-        }
-        if !armed, tilt < 10 * .pi / 180 { armed = true }
-        guard armed, isTilted else {
-            tiltDuration = nil
-            return nil
-        }
-
-        let held = tiltDuration.map { $0 + continuousTime } ?? 0
-        tiltDuration = held
-        if held + 1e-9 >= 1 {
+        if detectDoubleNod(angles, neutral: neutral, attitude: attitude, elapsed: elapsed) {
             presentation = Presentation()
         }
         return nil
     }
 
     func close() {
-        if presentation != nil {
-            presentation = nil
-            armed = false
-        }
+        if presentation != nil { presentation = nil }
+        neutral = nil
+        screenAxes = nil
         lastSampleTime = nil
-        tiltDuration = nil
+        isHeadDown = false
+        completedNods = 0
+        nodPhaseDuration = 0
+        settlingAngles = nil
         cursorOrigin = nil
         selectionDuration = 0
     }
 
-    func reset() {
-        close()
-        neutral = nil
-        screenAxes = nil
-        armed = true
+    /// 下を向いて戻す動きが、間を空けずに2回続いたら true を返す。
+    private func detectDoubleNod(
+        _ angles: SIMD2<Double>, neutral: simd_quatd, attitude: simd_quatd, elapsed: TimeInterval
+    ) -> Bool {
+        let degree = Double.pi / 180
+        let facesSideways = abs(angles.x) > 10 * degree
+        nodPhaseDuration += elapsed
+
+        if isHeadDown || completedNods > 0, facesSideways || nodPhaseDuration > 1 {
+            self.neutral = attitude
+            isHeadDown = false
+            completedNods = 0
+            return false
+        }
+        if isHeadDown {
+            guard angles.y > -4 * degree else { return false }
+            isHeadDown = false
+            completedNods += 1
+            nodPhaseDuration = 0
+            return completedNods == 2
+        }
+        if angles.y <= -8 * degree, !facesSideways {
+            isHeadDown = true
+            nodPhaseDuration = 0
+        } else if completedNods == 0 {
+            // うなずきの途中で基準が頭についていくと浅く測られるため、下を向き始めたら基準を止める。
+            if angles.y > -2 * degree {
+                self.neutral = simd_slerp(neutral, attitude, -expm1(-elapsed))
+                nodPhaseDuration = 0
+            } else if nodPhaseDuration > 1 {
+                self.neutral = attitude
+                nodPhaseDuration = 0
+            }
+        }
+        return false
     }
 
     private func updateSelection(
@@ -158,28 +185,6 @@ final class HeadGestureMenu {
         let current = Presentation(cursor: cursor, highlightedAction: action, dwellProgress: progress)
         if current != previous { presentation = current }
         return selected
-    }
-
-    private static func tilt(
-        from neutral: simd_quatd, to attitude: simd_quatd, right: SIMD3<Double>, up: SIMD3<Double>
-    ) -> Double {
-        let relative = neutral.inverse * attitude
-        let twist = abs(normalizedAngle(2 * atan2(relative.imag.z, relative.real)))
-        if let neutralRoll = screenRoll(neutral, right: right, up: up),
-           let currentRoll = screenRoll(attitude, right: right, up: up) {
-            // 首や体を横に向けて片方の角度だけが増えても、傾きと判定しない。
-            return min(abs(normalizedAngle(currentRoll - neutralRoll)), twist)
-        }
-        return twist
-    }
-
-    private static func screenRoll(
-        _ attitude: simd_quatd, right: SIMD3<Double>, up: SIMD3<Double>
-    ) -> Double? {
-        let rightZ = attitude.act(right).z
-        let upZ = attitude.act(up).z
-        guard hypot(rightZ, upZ) >= 0.5 else { return nil }
-        return atan2(rightZ, upZ)
     }
 
     private static func pointingAngles(

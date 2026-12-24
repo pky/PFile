@@ -302,7 +302,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private func stopHeadMotion() {
         motionSession = nil
         motionManager.stopDeviceMotionUpdates()
-        headGestureMenu.reset()
+        headGestureMenu.close()
     }
 
     private func updateHeadGesture(_ motion: CMDeviceMotion) {
