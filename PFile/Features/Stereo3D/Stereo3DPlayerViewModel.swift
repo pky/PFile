@@ -48,11 +48,12 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var controller: AVPlayerVideoController?
     @ObservationIgnored private var historySaveTask: Task<Void, Never>?
     @ObservationIgnored private var client: SMB2Manager?
+    @ObservationIgnored private var dataSource: SMBByteRangeDataSource?
     @ObservationIgnored private var setupTask: Task<Void, Never>?
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var isInBackground = false
     @ObservationIgnored private var hasPlayed = false
-    @ObservationIgnored private var backgroundPlaybackIntent: Bool?
+    @ObservationIgnored private var pausesOnFirstFrame = false
     @ObservationIgnored private var hideControlsTask: Task<Void, Never>?
     @ObservationIgnored private var isAdjustingEyeShift = false
 
@@ -83,8 +84,9 @@ final class Stereo3DPlayerViewModel: Identifiable {
         }
     }
 
-    private func startPlayback(at overridePosition: Double? = nil) {
+    private func startPlayback(at overridePosition: Double? = nil, paused: Bool = false) {
         overridePositionForSetup = overridePosition
+        pausesOnFirstFrame = paused
         position = 0
         duration = 0
         scrubPosition = nil
@@ -106,12 +108,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         playbackID = id
         startHeadMotionIfNeeded()
         setupTask = Task {
-            defer {
-                if playbackID == id {
-                    setupTask = nil
-                    overridePositionForSetup = nil
-                }
-            }
+            defer { if playbackID == id { setupTask = nil } }
             do {
                 try Task.checkCancellation()
                 let playback = await resolve()
@@ -133,7 +130,6 @@ final class Stereo3DPlayerViewModel: Identifiable {
         list.suspend()
         stopPlayback()
         isInBackground = false
-        backgroundPlaybackIntent = nil
         overridePositionForSetup = nil
         guard isActive else { return }
         isActive = false
@@ -163,8 +159,9 @@ final class Stereo3DPlayerViewModel: Identifiable {
         playback = nil
         duration = 0
         if let client {
+            Self.disconnect(client, after: dataSource)
             self.client = nil
-            Self.disconnect(client)
+            dataSource = nil
         }
     }
 
@@ -176,7 +173,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func togglePlayback() {
-        guard backgroundPlaybackIntent == nil, let controller else { return }
+        guard let controller else { return }
         controller.togglePlayPause()
         if controller.isSeeking { renderer?.invalidateDepth() }
         updatePlaybackIntent()
@@ -204,22 +201,27 @@ final class Stereo3DPlayerViewModel: Identifiable {
             stopHeadMotion()
             return
         }
-        backgroundPlaybackIntent = controller?.intendsToPlay ?? wantsToPlay
-        if setupTask != nil {
-            stopPlayback()
+        if errorMessage != nil {
+            stopHeadMotion()
             return
         }
-        stopHeadMotion()
-        savePlaybackProgress()
-        renderer?.setSuspended(true)
-        wantsToPlay = false
-        controller?.pause()
+        // 停止中に SMB 接続が切れるため、接続ごと破棄し、復帰時に同じ位置から作り直す。
+        if hasFrame, let controller {
+            let position = currentPosition(of: controller)
+            overridePositionForSetup = duration > 0 && duration - position < 1 ? 0 : position
+            pausesOnFirstFrame = !controller.intendsToPlay
+        }
+        stopPlayback()
+    }
+
+    private func currentPosition(of controller: AVPlayerVideoController) -> Double {
+        controller.isSeeking ? controller.fallbackPositionSeconds : position
     }
 
     private func savePlaybackProgress() {
         guard hasFrame, hasPlayed, let controller, let playback else { return }
         let (item, connection) = (playback.item, playback.connection)
-        let position = controller.isSeeking ? controller.fallbackPositionSeconds : self.position
+        let position = currentPosition(of: controller)
         let duration = self.duration
         let safePosition = max(0, position)
         let resumePosition = duration > 0 && duration - safePosition <= 10 ? 0 : safePosition
@@ -250,26 +252,11 @@ final class Stereo3DPlayerViewModel: Identifiable {
             startHeadMotionIfNeeded()
             return
         }
-        guard let shouldResume = backgroundPlaybackIntent else {
-            startPlayback(at: overridePositionForSetup)
-            return
-        }
-        backgroundPlaybackIntent = nil
         if errorMessage != nil {
             startHeadMotionIfNeeded()
             return
         }
-        renderer?.setSuspended(false)
-        startHeadMotionIfNeeded()
-        guard let controller else {
-            startPlayback(at: overridePositionForSetup)
-            return
-        }
-        if shouldResume {
-            controller.play()
-            if controller.isSeeking { renderer?.invalidateDepth() }
-        }
-        updatePlaybackIntent()
+        startPlayback(at: overridePositionForSetup, paused: pausesOnFirstFrame)
     }
 
     func setScrubbing(_ editing: Bool) {
@@ -326,11 +313,15 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let share = credential.shareName == "/" ? "" : credential.shareName
         let client = try smbClientManager.makeDedicatedClient(for: connection)
         // 接続・属性取得中に閉じた場合は、準備処理がクライアントを切断する。
+        var connected = false
         var attached = false
-        defer { if !attached { Self.disconnect(client) } }
+        defer { if !attached { Self.disconnect(client, connected: connected) } }
         try await SMB2OperationGate.runAsync {
             try await client.connectShare(name: share)
         }
+        // AMSMB2 はタイムアウト後も libsmb2 のコールバックが解放済みの待機データを参照するため、接続後はタイムアウトさせない。
+        client.timeout = 0
+        connected = true
         try Task.checkCancellation()
         let path = try await Self.resolvePath(client: client, path: item.path)
         try Task.checkCancellation()
@@ -345,6 +336,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
             ownerID: ownerID, mediaID: ownerID, videoOutput: videoOutput
         )
         self.client = client
+        self.dataSource = dataSource
         self.controller = controller
         attached = true
         connectCallbacks(controller: controller, renderer: renderer, id: id)
@@ -536,6 +528,11 @@ final class Stereo3DPlayerViewModel: Identifiable {
             guard let self, self.playbackID == id else { return }
             self.hasFrame = true
             self.updateMenuActions()
+            if self.pausesOnFirstFrame {
+                self.pausesOnFirstFrame = false
+                self.controller?.pause()
+                self.updatePlaybackIntent()
+            }
         }
         renderer.onFailure = { [weak self] message in
             guard let self, self.playbackID == id else { return }
@@ -608,8 +605,13 @@ final class Stereo3DPlayerViewModel: Identifiable {
         }
     }
 
-    private static func disconnect(_ client: SMB2Manager) {
+    private static func disconnect(
+        _ client: SMB2Manager, connected: Bool = true, after dataSource: SMBByteRangeDataSource? = nil
+    ) {
         Task {
+            // 無応答の NAS をゲートの中で待つと、ほかの SMB の接続と切断まで止まるため、応答を確かめてから切断する。
+            await dataSource?.waitForActiveRead()
+            if connected { try? await client.echo() }
             try? await SMB2OperationGate.runAsync {
                 try await client.disconnectShare(gracefully: true)
             }

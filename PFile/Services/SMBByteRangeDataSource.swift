@@ -76,6 +76,12 @@ final class SMBByteRangeDataSource: ByteRangeDataSource, @unchecked Sendable {
             throw error
         }
     }
+
+    /// 新しい読み取りを止めたあとに呼び、実行中の読み取りが終わるまで待つ。
+    func waitForActiveRead() async {
+        await readGate.acquire()
+        await readGate.release()
+    }
 }
 
 #endif

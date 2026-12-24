@@ -161,8 +161,6 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
     private var needsDepthPresentation = false
     private var didDrawFrame = false
     private var stopped = false
-    private var isSuspended = false
-    private var renderGeneration = UUID()
 
     private static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "jp.pky.pfile", category: "stereo3d.playback"
@@ -245,18 +243,8 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
         guard !stopped else { return }
         self.view = view
         view.delegate = self
-        view.isPaused = isSuspended
+        view.isPaused = false
         onDrawableAttached?()
-    }
-
-    func setSuspended(_ suspended: Bool) {
-        guard !stopped, isSuspended != suspended else { return }
-        isSuspended = suspended
-        view?.isPaused = suspended
-        if suspended {
-            renderGeneration = UUID()
-            if depthWork != nil { depthWorker.resetSmoothing() }
-        }
     }
 
     func stop() {
@@ -300,7 +288,7 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        guard !stopped, !isSuspended, renderInputs == nil, let trackTransform else { return }
+        guard !stopped, renderInputs == nil, let trackTransform else { return }
         let time = videoOutput.itemTime(forHostTime: CACurrentMediaTime())
         let canRead = canReadFrames?() != false
         let hasFrame = time.isValid && canRead && videoOutput.hasNewPixelBuffer(forItemTime: time)
@@ -351,11 +339,10 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
             needsPresentation = false
             command.present(drawable)
             let depthTicket = generation
-            let renderGeneration = self.renderGeneration
             command.addCompletedHandler { command in
                 let succeeded = command.status == .completed
                 DispatchQueue.main.async {
-                    self.finishRender(succeeded: succeeded, depthTicket: depthTicket, renderGeneration: renderGeneration)
+                    self.finishRender(succeeded: succeeded, depthTicket: depthTicket)
                 }
             }
             command.commit()
@@ -364,13 +351,9 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func finishRender(succeeded: Bool, depthTicket: UUID?, renderGeneration: UUID) {
+    private func finishRender(succeeded: Bool, depthTicket: UUID?) {
         renderInputs = nil
         guard !stopped else { return }
-        guard renderGeneration == self.renderGeneration else {
-            if depthTicket != nil { depthInFlight = false }
-            return
-        }
         guard succeeded else {
             onFailure?("映像フレームを表示できませんでした")
             return
@@ -390,13 +373,12 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
     }
 
     private func startDepthEstimate(generation: UUID) {
-        let renderGeneration = self.renderGeneration
         depthWork = depthWorker.estimate(depthBuffer, device: device) { [weak self] result in
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.stopped else { return }
                 self.depthWork = nil
                 self.depthInFlight = false
-                guard generation == self.depthGeneration, renderGeneration == self.renderGeneration else { return }
+                guard generation == self.depthGeneration else { return }
                 switch result {
                 case let .success(sample):
                     self.latestDepth = sample.texture
