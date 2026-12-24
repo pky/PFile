@@ -77,7 +77,9 @@ final class OrientationService {
     private var scopeOrder: [UUID] = []
 
     var mode: OrientationMode {
-        scopeOrder.last.flatMap { fixedModes[$0] ?? activeScopes[$0].map(mode(for:)) } ?? .system
+        // 固定中は、背面の画面があとから有効になっても上書きさせない。
+        if let fixed = scopeOrder.last(where: { fixedModes[$0] != nil }).flatMap({ fixedModes[$0] }) { return fixed }
+        return scopeOrder.last.flatMap { activeScopes[$0] }.map(mode(for:)) ?? .system
     }
 
     private init() {
