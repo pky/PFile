@@ -1,13 +1,11 @@
 import SwiftUI
-#if !targetEnvironment(simulator)
-import SwiftData
-#endif
 
 struct WatchHistoryListView: View {
 
     @Environment(\.appEnvironment) private var appEnvironment
     var isActive: Bool = true
     var sourceID: String? = nil
+    var stereoBrowsePath: String? = nil
     var onReturnHome: (() async -> Void)? = nil
     @State private var viewModel: WatchHistoryListViewModel?
     @State private var selectedRoute: MediaViewerRoute?
@@ -196,9 +194,10 @@ struct WatchHistoryListView: View {
             await viewModel.loadThumbnail(for: history)
         }
 #if !targetEnvironment(simulator)
-        if let connection = viewModel.sourceConnection(for: history),
-           connection.serviceType == .smb,
-           Stereo3DPlayerViewModel.supports(history.fileName) {
+        if !history.isDeleted, history.modelContext != nil,
+           let connection = viewModel.sourceConnection(for: history),
+           !connection.isDeleted, connection.modelContext != nil, connection.serviceType == .smb,
+           Stereo3DList.supports(history.fileName) {
             button.contextMenu {
                 Button {
                     openStereo3DHistory(history, viewModel: viewModel)
@@ -334,49 +333,13 @@ struct WatchHistoryListView: View {
         _ history: WatchHistory,
         viewModel: WatchHistoryListViewModel
     ) {
-        let manager = appEnvironment.smbClientManager
-        let entries = viewModel.histories.compactMap { video -> (UUID, Stereo3DList.Video)? in
-            guard Stereo3DPlayerViewModel.supports(video.fileName),
-                  let connection = viewModel.sourceConnection(for: video),
-                  connection.serviceType == .smb else { return nil }
-            let fallback = Stereo3DPlayerViewModel.Playback(
-                item: video.toDirectoryItem(),
-                connection: connection,
-                startPosition: video.lastPositionSeconds,
-                resumesPlayback: true
-            )
-            let entry = Stereo3DList.Video(
-                item: fallback.item,
-                thumbnail: {
-                    guard !video.isDeleted, video.modelContext != nil else { return nil }
-                    return viewModel.thumbnail(for: video)
-                },
-                loadThumbnail: {
-                    guard !video.isDeleted, video.modelContext != nil else { return }
-                    await viewModel.loadThumbnail(for: video)
-                }
-            ) {
-                guard !video.isDeleted, video.modelContext != nil else { return fallback }
-                let resolutionManager = SMBClientManager()
-                defer { resolutionManager.disconnect(for: connection.id) }
-                let resolved = await viewModel.resolvePlayableHistory(video, smbClientManager: resolutionManager)
-                guard !resolved.isDeleted, resolved.modelContext != nil else { return fallback }
-                return Stereo3DPlayerViewModel.Playback(
-                    item: resolved.toDirectoryItem(),
-                    connection: connection,
-                    startPosition: resolved.lastPositionSeconds,
-                    resumesPlayback: true
-                )
-            }
-            return (video.id, entry)
-        }
-        guard let index = entries.firstIndex(where: { $0.0 == history.id }) else { return }
-        let list = Stereo3DList(history: entries.map { $0.1 })
-        guard let selection = list.selection(at: index) else { return }
+        guard let (list, selection) = Stereo3DTabs(environment: appEnvironment).fromHistory(
+            sourceID: sourceID, browsePath: stereoBrowsePath, selected: history, viewModel: viewModel
+        ) else { return }
         stereo3DPlayer = Stereo3DPlayerViewModel(
             list: list,
             selection: selection,
-            smbClientManager: manager,
+            smbClientManager: appEnvironment.smbClientManager,
             playbackHistoryService: appEnvironment.playbackHistoryService
         )
     }

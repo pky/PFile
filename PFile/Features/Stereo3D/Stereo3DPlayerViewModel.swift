@@ -66,10 +66,6 @@ final class Stereo3DPlayerViewModel: Identifiable {
         self.playbackHistoryService = playbackHistoryService
     }
 
-    static func supports(_ name: String) -> Bool {
-        Stereo3DList.supports(name)
-    }
-
     func start() {
         guard !isActive else { return }
         isActive = true
@@ -226,7 +222,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let resumePosition = duration > 0 && duration - safePosition <= 10 ? 0 : safePosition
         lastPlayed = (selection, resumePosition)
         resumePositions[playback.location] = resumePosition
-        list.markPlayed(selection)
+        list.markPlayed(selection, location: playback.location)
         let previousSave = historySaveTask
         historySaveTask = Task { [playbackHistoryService, connection, item] in
             // サムネイル取得を待つ間に次の保存が先に完了するのを防ぐ。
@@ -428,6 +424,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         case .backMinute: seekByHeadGesture(-60)
         case .forwardMinute: seekByHeadGesture(60)
         case .showList: showList()
+        case .exitStereo: closePlayback()
         default: break
         }
     }
@@ -507,7 +504,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
 
     private func updateMenuActions(allowsVideoSwitching: Bool = true) {
         if !hasFrame, errorMessage == nil {
-            headGestureMenu.disabledActions = Set(HeadGestureMenu.items.map(\.action)).subtracting([.showList, .closeMenu])
+            headGestureMenu.disabledActions = Set(HeadGestureMenu.items.map(\.action)).subtracting([.showList, .closeMenu, .exitStereo])
             return
         }
         var disabled: Set<HeadGestureMenu.Action> = []

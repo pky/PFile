@@ -974,6 +974,7 @@ struct HomeView: View {
                 WatchHistoryListView(
                     isActive: selectedTab == .history,
                     sourceID: currentScopeID,
+                    stereoBrowsePath: remoteNavigationPath.last,
                     onReturnHome: returnToHome
                 )
                     .safeAreaInset(edge: .top, spacing: 0) {

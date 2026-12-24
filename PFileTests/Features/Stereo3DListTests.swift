@@ -14,11 +14,11 @@ struct Stereo3DListTests {
         let connection = RemoteConnection(displayName: "映画", serviceType: .smb, startPath: "/映画")
         let entries = (1...6).map { index in
             let item = movie("\(index).mp4", in: connection.startPath)
-            return Stereo3DList.Video(item: item) {
+            return Stereo3DList.Video(item: item, connection: connection) {
                 .init(item: item, connection: connection, startPosition: 0, resumesPlayback: true)
             }
         }
-        let list = Stereo3DList(history: entries)
+        let list = historyList(entries)
         let input = HeadInput(list: list)
         list.show()
         input.hold(0, 0, seconds: 0.6)
@@ -41,7 +41,7 @@ struct Stereo3DListTests {
         [SIMD2(0, 1.5), SIMD2(0, -5.76), SIMD2(0, 5.76), SIMD2(0, -5.76), SIMD2(0, 5.76)]
     ])
     func comparingAcrossColumnsKeepsTheList(path: [SIMD2<Double>]) {
-        let list = Stereo3DList(history: historyVideos(count: 18))
+        let list = historyList(historyVideos(count: 18))
         let input = HeadInput(list: list)
         list.show()
         input.hold(0, 0, seconds: 0.6)
@@ -60,7 +60,7 @@ struct Stereo3DListTests {
         arguments: [6.0, 10.0, 20.0], [0.6, 1.0]
     )
     func doubleNodFromListCenter(depth: Double, returnFraction: Double) {
-        let list = Stereo3DList(history: historyVideos(count: 6))
+        let list = historyList(historyVideos(count: 6))
         let input = HeadInput(list: list)
         list.show()
         input.hold(0, 0, seconds: 0.6)
@@ -77,11 +77,11 @@ struct Stereo3DListTests {
         let connection = RemoteConnection(displayName: "映画", serviceType: .smb, startPath: "/映画")
         let entries = (1...8).map { index in
             let item = movie("\(index).mp4", in: connection.startPath)
-            return Stereo3DList.Video(item: item) {
+            return Stereo3DList.Video(item: item, connection: connection) {
                 .init(item: item, connection: connection, startPosition: 0, resumesPlayback: true)
             }
         }
-        let list = Stereo3DList(history: entries)
+        let list = historyList(entries)
         let input = HeadInput(list: list)
         list.show()
         list.suspend()
@@ -112,8 +112,8 @@ struct Stereo3DListTests {
         let connection = RemoteConnection(displayName: "映画", serviceType: .smb, startPath: root)
         let repository = DelayedFolderRepository(folders: [root: [rootMovie]], firstFailurePath: root)
         var rootRequests = 0
-        let list = Stereo3DList(
-            connection: connection, initialFolder: .init(path: child.path, items: [firstMovie]),
+        let list = browseList(
+            connection: connection, path: child.path, items: [firstMovie],
             makeBrowser: { path in
                 if path == root { rootRequests += 1 }
                 return FileBrowserViewModel(connection: connection, fileRepository: repository, startPath: path)
@@ -124,7 +124,7 @@ struct Stereo3DListTests {
         list.show()
         input.openMenu()
         input.hold(0, 5.76, seconds: 1.6)
-        let firstLoad = try #require(list.folderLoadTask)
+        let firstLoad = try #require(list.loadTask)
         await firstLoad.value
         #expect(list.folderPath == root)
         #expect(list.loadFailed)
@@ -141,7 +141,7 @@ struct Stereo3DListTests {
             input.openMenu()
             input.hold(60, 0, seconds: 5.1)
         }
-        let retry = try #require(list.folderLoadTask)
+        let retry = try #require(list.loadTask)
         await retry.value
         #expect(rootRequests == 2)
         #expect(!list.loadFailed)
@@ -156,8 +156,8 @@ struct Stereo3DListTests {
         let movies = [movie("1.mp4", in: child.path), movie("2.mp4", in: child.path)]
         let connection = RemoteConnection(displayName: "映画", serviceType: .smb, startPath: root)
         let repository = DelayedFolderRepository(folders: [:], delayedPath: child.path)
-        let list = Stereo3DList(
-            connection: connection, initialFolder: .init(path: root, items: [child]),
+        let list = browseList(
+            connection: connection, path: root, items: [child],
             makeBrowser: { FileBrowserViewModel(connection: connection, fileRepository: repository, startPath: $0) },
             resolveVideo: { .init(item: $0, connection: connection, startPosition: 0, resumesPlayback: true) }
         )
@@ -165,7 +165,7 @@ struct Stereo3DListTests {
         list.show()
         input.hold(0, 0, seconds: 0.6)
         input.hold(-7.8, 5.76, seconds: 2.1)
-        let load = try #require(list.folderLoadTask)
+        let load = try #require(list.loadTask)
         await repository.waitForDelayedRequest()
         input.hold(-7.8, 5.76, seconds: 1)
         #expect(list.isLoading)
@@ -188,9 +188,8 @@ struct Stereo3DListTests {
             delayedPath: delayed.path
         )
         let connection = RemoteConnection(displayName: "映画", serviceType: .smb, startPath: root)
-        let list = Stereo3DList(
-            connection: connection,
-            initialFolder: .init(path: root, items: Array(movies.prefix(6)) + [folder, delayed] + movies.suffix(2)),
+        let list = browseList(
+            connection: connection, path: root, items: Array(movies.prefix(6)) + [folder, delayed] + movies.suffix(2),
             makeBrowser: {
                 FileBrowserViewModel(connection: connection, fileRepository: repository, startPath: $0)
             },
@@ -210,7 +209,7 @@ struct Stereo3DListTests {
         input.hold(7.8, 0, seconds: 1.6)
         #expect(list.page == 1)
         input.hold(-7.8, 5.76, seconds: 2.1)
-        let firstLoad = try #require(list.folderLoadTask)
+        let firstLoad = try #require(list.loadTask)
         await firstLoad.value
         #expect(list.folderPath == folder.path)
         #expect(list.pageItems.map(\.path) == [folder.path + "/短編.mp4"])
@@ -233,7 +232,7 @@ struct Stereo3DListTests {
         input.hold(0, 0, seconds: 0.5)
         input.hold(7.8, 0, seconds: 1.6)
         input.hold(0, 5.76, seconds: 2.1)
-        let oldLoad = try #require(list.folderLoadTask)
+        let oldLoad = try #require(list.loadTask)
         await repository.waitForDelayedRequest()
         #expect(list.isLoading)
         input.openMenu()
@@ -255,18 +254,160 @@ struct Stereo3DListTests {
         #expect(picked.videos[picked.index - 1].item.path == movies[5].path)
         #expect(picked.videos[picked.index + 1].item.path == movies[7].path)
 
-        list.markPlayed(picked)
+        list.markPlayed(picked, location: picked.video.location)
         list.show(returningTo: picked)
         #expect(list.page == 1)
         #expect(list.isMarked(movies[6]))
         #expect(!list.isMarked(movies[7]))
     }
 
+    @Test("頭の動きだけでタブを送り、遅れた読み込みを無視し、再生後に同じリストとページに戻る")
+    func changingTabsAndReturningAfterPlayback() async throws {
+        let root = "/試作"
+        let connection = RemoteConnection(displayName: "試作", serviceType: .smb, startPath: root)
+        let delayed = DelayedResponse()
+        let listID = MainTab.list(UUID())
+        let names = (1...9).map { "\($0).mp4" }
+        func video(_ item: DirectoryItem) -> Stereo3DList.Video {
+            Stereo3DList.Video(item: item, connection: connection) {
+                .init(item: item, connection: connection, startPosition: 0, resumesPlayback: true)
+            }
+        }
+        let browse = Stereo3DList.Browse(
+            connection: connection, initialPath: root, initialItems: [movie("ブラウズ.mp4", in: root)],
+            makeBrowser: { _ in nil }, resolveVideo: { await video($0).resolve() }
+        )
+        let list = Stereo3DList(
+            tabs: [
+                .init(id: .browse, title: "ブラウズ", content: .browse(browse)),
+                .init(id: .history, title: "履歴", content: .videos(load: {
+                    await delayed.request().map(video)
+                })),
+                .init(id: listID, title: "短編", content: .videos(load: {
+                    names.map { video(movie($0, in: root)) }
+                }))
+            ],
+            initialTab: .browse
+        )
+        let input = HeadInput(list: list)
+        list.show()
+        input.hold(0, 0, seconds: 0.6)
+        input.hold(7.8, 11.04, seconds: 2.1)
+        #expect(list.tabID == .history)
+        let historyLoad = try #require(list.loadTask)
+        await delayed.waitForRequest()
+        input.hold(7.8, 11.04, seconds: 1.7)
+        #expect(list.tabID == .history)
+        #expect(list.isLoading)
+        input.hold(7.8, 11.04, seconds: 0.35)
+        #expect(list.tabID == listID)
+        let listLoad = try #require(list.loadTask)
+        await listLoad.value
+        await delayed.finish(with: [movie("遅れて取得.mp4", in: root)])
+        await historyLoad.value
+        #expect(list.tabID == listID)
+        #expect(list.pageItems.map(\.name) == Array(names.prefix(6)))
+
+        for _ in 0..<2 {
+            input.move(to: [-7.8, -5.76])
+            input.move(to: [-7.8, 11.04])
+        }
+        #expect(list.gesture.mode == .list)
+        #expect(input.selections.isEmpty)
+        input.hold(0, 11.04, seconds: 2.1)
+        #expect(input.selections.isEmpty)
+        input.hold(7.8, 0, seconds: 1.6)
+        #expect(list.page == 1)
+        input.hold(-7.8, 11.04, seconds: 0.3)
+        input.move(to: [-7.8, 5.76])
+        input.hold(-7.8, 5.76, seconds: 2.1)
+        let selection = try #require(input.selections.first)
+        #expect(input.selections.count == 1)
+        #expect(selection.tab == listID)
+        #expect(selection.video.item.name == names[6])
+        #expect(selection.offset(by: -1)?.video.item.name == names[5])
+        #expect(selection.offset(by: 1)?.video.item.name == names[7])
+        list.markPlayed(selection, location: selection.video.location)
+        list.show(returningTo: selection)
+        #expect(list.tabID == listID)
+        #expect(list.page == 1)
+        #expect(list.pageItems.contains { $0.path == selection.video.item.path && list.isMarked($0) })
+        list.suspend()
+        list.resumeAfterBackground()
+        await (try #require(list.loadTask)).value
+        #expect(list.tabID == listID)
+        #expect(list.page == 1)
+        let marked = try #require(list.pageItems.first(where: { list.isMarked($0) }))
+        #expect(marked.id != selection.video.item.id)
+        #expect(marked.path == selection.video.item.path)
+        input.hold(0, 0, seconds: 0.6)
+        input.hold(-7.8, 11.04, seconds: 2.1)
+        #expect(list.waitsForMenuAfterBackground)
+        #expect(list.tabID == listID)
+    }
+
+    @Test("復帰後の中央より正面が上にずれても、2回のうなずきでメニューが開く", arguments: [0.0, 7.8], [11.0, 15.0, 20.0])
+    func doubleNodAboveTheCenterAfterBackground(yaw: Double, pitch: Double) {
+        let list = tabbedList()
+        let input = HeadInput(list: list)
+        list.show()
+        list.suspend()
+        list.resumeAfterBackground()
+        input.hold(0, 0, seconds: 1)
+        input.move(to: [yaw, pitch])
+        input.hold(yaw, pitch, seconds: 1)
+        for _ in 0..<2 {
+            input.move(to: [yaw, pitch - 10])
+            input.move(to: [yaw, pitch])
+        }
+        #expect(list.gesture.mode == .listMenu)
+        #expect(!list.waitsForMenuAfterBackground)
+    }
+
+    @Test("正面が大きく上にずれたらタブを移さず、5秒で中央を取り直す")
+    func lookingFarAboveTheTabsRecenters() {
+        let list = tabbedList()
+        let input = HeadInput(list: list)
+        list.show()
+        input.hold(0, 0, seconds: 0.6)
+        input.hold(7.8, 30, seconds: 5.6)
+        #expect(list.tabID == .browse)
+        #expect(list.gesture.presentation?.highlightedAction == nil)
+        input.hold(15.6, 41.04, seconds: 2.1)
+        #expect(list.tabID == .history)
+    }
+
+    private func tabbedList() -> Stereo3DList {
+        Stereo3DList(
+            tabs: [
+                .init(id: .browse, title: "ブラウズ", content: .videos(initial: historyVideos(count: 6))),
+                .init(id: .history, title: "履歴", content: .videos(initial: historyVideos(count: 6)))
+            ],
+            initialTab: .browse
+        )
+    }
+
+    private func historyList(_ videos: [Stereo3DList.Video]) -> Stereo3DList {
+        Stereo3DList(tabs: [.init(id: .history, title: "履歴", content: .videos(initial: videos))], initialTab: .history)
+    }
+
+    private func browseList(
+        connection: RemoteConnection, path: String, items: [DirectoryItem],
+        makeBrowser: @escaping (String) -> FileBrowserViewModel?,
+        resolveVideo: @escaping @MainActor (DirectoryItem) async -> Stereo3DList.Playback
+    ) -> Stereo3DList {
+        let browse = Stereo3DList.Browse(
+            connection: connection, initialPath: path, initialItems: items,
+            makeBrowser: makeBrowser, resolveVideo: resolveVideo
+        )
+        return Stereo3DList(tabs: [.init(id: .browse, title: "ブラウズ", content: .browse(browse))], initialTab: .browse)
+    }
+
     private func historyVideos(count: Int) -> [Stereo3DList.Video] {
         let connection = RemoteConnection(displayName: "映画", serviceType: .smb, startPath: "/映画")
         return (1...count).map { index in
             let item = movie("\(index).mp4", in: connection.startPath)
-            return Stereo3DList.Video(item: item) {
+            return Stereo3DList.Video(item: item, connection: connection) {
                 .init(item: item, connection: connection, startPosition: 0, resumesPlayback: true)
             }
         }

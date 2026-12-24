@@ -23,7 +23,7 @@ struct Stereo3DListView: View {
         let items = list.pageItems
         let presentation = list.gesture.presentation
         return ZStack(alignment: .topLeading) {
-            ForEach(HeadGestureMenu.listItems) { slot in
+            ForEach(list.gesture.visibleItems) { slot in
                 let cellWidth = slot.bounds.width * scale
                 let cellHeight = slot.bounds.height * scale
                 let highlighted = presentation?.highlightedAction == slot.action
@@ -36,14 +36,14 @@ struct Stereo3DListView: View {
                                 .frame(width: cellWidth * (presentation?.dwellProgress ?? 0))
                         }
                     }
-                    .background(.white.opacity(highlighted ? 0.17 : 0.1))
+                    .background(.white.opacity(slot.action == .currentTab ? 0 : highlighted ? 0.17 : 0.1))
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                     .overlay {
                         if highlighted {
                             RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.8))
                         }
                     }
-                    .opacity(list.gesture.disabledActions.contains(slot.action) ? 0.35 : 1)
+                    .opacity(slot.action != .currentTab && list.gesture.disabledActions.contains(slot.action) ? 0.35 : 1)
                     .opacity(isEmpty(slot.action, items: items) ? 0 : 1)
                     .position(x: (1 + slot.bounds.midX) * scale, y: (1 - slot.bounds.midY) * scale)
             }
@@ -53,8 +53,8 @@ struct Stereo3DListView: View {
                 .frame(width: scale * 0.69)
                 .position(x: scale, y: scale)
 
-            if case .item(let index) = presentation?.highlightedAction, items.indices.contains(index) {
-                Text(items[index].name)
+            if let name = highlightedTitle(presentation?.highlightedAction, items: items) {
+                Text(name)
                     .font(.system(size: min(12, scale * 0.095), weight: .medium))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -88,6 +88,17 @@ struct Stereo3DListView: View {
             pageTile("前のページ", icon: "chevron.left", width: width)
         case .nextPage:
             pageTile("次のページ", icon: "chevron.right", width: width)
+        case .previousTab:
+            pageTile(list.tabTitle(offset: -1), icon: "chevron.left", width: width)
+        case .nextTab:
+            pageTile(list.tabTitle(offset: 1), icon: "chevron.right", width: width)
+        case .currentTab:
+            Text(list.tabTitle() ?? "")
+                .font(.system(size: min(11, width * 0.17), weight: .medium))
+                .lineLimit(2)
+                .minimumScaleFactor(0.65)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 3)
         default: EmptyView()
         }
     }
@@ -124,14 +135,17 @@ struct Stereo3DListView: View {
         }
     }
 
-    private func pageTile(_ title: String, icon: String, width: CGFloat) -> some View {
+    private func pageTile(_ title: String?, icon: String, width: CGFloat) -> some View {
         VStack(spacing: 3) {
             Image(systemName: icon)
                 .font(.system(size: min(16, width * 0.24), weight: .semibold))
-            Text(title)
-                .font(.system(size: min(11, width * 0.17)))
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
+            if let title {
+                Text(title)
+                    .font(.system(size: min(11, width * 0.17)))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .padding(.horizontal, 3)
+            }
         }
     }
 
@@ -141,21 +155,33 @@ struct Stereo3DListView: View {
             if list.isLoading {
                 Text("読み込み中")
             } else if list.loadFailed {
-                Text("フォルダを読み込めませんでした")
+                Text("\(list.contentKind)を読み込めませんでした")
+                Text("メニューを閉じるともう一度読み込みます")
+            } else if list.tabLoadFailed {
+                Text("リストのタブを読み込めませんでした")
                 Text("メニューを閉じるともう一度読み込みます")
             } else if items.isEmpty {
-                Text("フォルダや動画がありません")
+                Text(list.tabID == .browse ? "フォルダや動画がありません" : "動画がありません")
             } else {
-                Text(list.folderName).lineLimit(1)
+                if list.tabID == .browse { Text(list.contentName).lineLimit(1) }
                 Text("\(list.page + 1) / \(list.pageCount)").monospacedDigit()
             }
             if list.waitsForMenuAfterBackground {
                 Text("2回うなずくと操作できます")
                     .font(.system(size: 9))
-            } else if !list.isLoading, !list.loadFailed, !items.isEmpty {
+            } else if !list.isLoading, !list.loadFailed, !list.tabLoadFailed, !items.isEmpty {
                 Text("2回うなずくとメニュー")
                     .font(.system(size: 9))
             }
+        }
+    }
+
+    private func highlightedTitle(_ action: HeadGestureMenu.Action?, items: [DirectoryItem]) -> String? {
+        switch action {
+        case .item(let index) where items.indices.contains(index): items[index].name
+        case .previousTab: list.tabTitle(offset: -1)
+        case .nextTab: list.tabTitle(offset: 1)
+        default: nil
         }
     }
 

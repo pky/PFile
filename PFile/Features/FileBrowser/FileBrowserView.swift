@@ -652,42 +652,10 @@ private struct DirectoryContentView: View {
                     Label("サムネイルを選び直す", systemImage: "photo.on.rectangle.angled")
                 }
 #if !targetEnvironment(simulator)
-                if Stereo3DPlayerViewModel.supports(item.name) {
+                if connection.serviceType == .smb, Stereo3DList.supports(item.name) {
                     Button {
-                        let sortKey = viewModel.sortKey
-                        let sortOrder = viewModel.sortOrder
-                        let thumbnailService = appEnvironment.thumbnailService
-                        let list = Stereo3DList(
-                            connection: connection,
-                            initialFolder: .init(path: viewModel.currentPath, items: viewModel.filteredItems),
-                            makeBrowser: { path in
-                                let manager = SMBClientManager()
-                                guard let repository = try? SMBFileRepository(
-                                    connection: connection,
-                                    clientManager: manager
-                                ) else { return nil }
-                                let browser = FileBrowserViewModel(
-                                    connection: connection,
-                                    fileRepository: repository,
-                                    reconnectHandler: { manager.disconnect(for: connection.id) },
-                                    startPath: path
-                                )
-                                browser.sortKey = sortKey
-                                browser.sortOrder = sortOrder
-                                return browser
-                            },
-                            thumbnailProvider: MediaThumbnailProvider(
-                                thumbnailService: thumbnailService,
-                                smbClientManager: SMBClientManager()
-                            ),
-                            resolveVideo: { video in
-                                let resumesPlayback = UserDefaults.standard.object(forKey: "Settings.resumePlayback") as? Bool ?? true
-                                return Stereo3DPlayerViewModel.Playback(
-                                    item: video, connection: connection,
-                                    startPosition: await videoStartPosition(for: video), resumesPlayback: resumesPlayback
-                                )
-                            }
-                        )
+                        let list = Stereo3DTabs(environment: appEnvironment)
+                            .fromBrowser(connection: connection, browser: viewModel)
                         guard let selection = list.selection(for: item) else { return }
                         stereo3DPlayer = Stereo3DPlayerViewModel(
                             list: list,

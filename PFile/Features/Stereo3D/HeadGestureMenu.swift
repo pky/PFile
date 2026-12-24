@@ -11,6 +11,7 @@ final class HeadGestureMenu {
         case back, closeMenu, forward
         case backMinute, showList, forwardMinute
         case item(Int), previousPage, nextPage
+        case previousTab, currentTab, nextTab
         case parentFolder, resumeVideo, exitStereo
     }
 
@@ -28,10 +29,10 @@ final class HeadGestureMenu {
 
         init(
             _ action: Action, x: CGFloat, y: CGFloat,
-            dwellTime: TimeInterval = 1.5, completion: Completion = .close
+            dwellTime: TimeInterval = 1.5, completion: Completion = .close, height: CGFloat = 0.44
         ) {
             self.action = action
-            bounds = CGRect(x: x - 0.29, y: y - 0.22, width: 0.58, height: 0.44)
+            bounds = CGRect(x: x - 0.29, y: y - height / 2, width: 0.58, height: height)
             self.dwellTime = dwellTime
             self.completion = completion
         }
@@ -74,7 +75,8 @@ final class HeadGestureMenu {
         Item(.forward, x: 0.65, y: 0, completion: .repeatAction),
         Item(.backMinute, x: -0.65, y: -0.48, completion: .repeatAction),
         Item(.showList, x: 0, y: -0.48, dwellTime: 2),
-        Item(.forwardMinute, x: 0.65, y: -0.48, completion: .repeatAction)
+        Item(.forwardMinute, x: 0.65, y: -0.48, completion: .repeatAction),
+        topItem(.exitStereo, x: 0)
     ]
 
     static let listItems: [Item] = [
@@ -87,6 +89,17 @@ final class HeadGestureMenu {
         Item(.item(4), x: 0, y: -0.48, dwellTime: 2, completion: .waitForExit),
         Item(.item(5), x: 0.65, y: -0.48, dwellTime: 2, completion: .waitForExit)
     ]
+
+    private static func topItem(_ action: Action, x: CGFloat, completion: Item.Completion = .close) -> Item {
+        Item(action, x: x, y: 0.92, dwellTime: 2, completion: completion, height: 0.38)
+    }
+
+    private static let tabItems: [Item] = [
+        topItem(.previousTab, x: -0.65, completion: .repeatAction),
+        topItem(.currentTab, x: 0),
+        topItem(.nextTab, x: 0.65, completion: .repeatAction)
+    ]
+    private static let listItemsWithTabs = listItems + tabItems
 
     private static let listMenuItems: [Item] = [
         Item(.parentFolder, x: 0, y: 0.48),
@@ -105,13 +118,14 @@ final class HeadGestureMenu {
     private(set) var presentation: Presentation?
     private(set) var mode: Mode = .playback
     private var playbackDisabledActions: Set<Action> = [.previousVideo, .nextVideo]
+    private var showsTabs = false
     private var listDisabledActions: Set<Action> = []
     private var listMenuDisabledActions: Set<Action> = []
 
     var visibleItems: [Item] {
         switch mode {
         case .playback: Self.items
-        case .list: Self.listItems
+        case .list: showsTabs ? Self.listItemsWithTabs : Self.listItems
         case .listMenu: Self.listMenuItems
         }
     }
@@ -135,7 +149,6 @@ final class HeadGestureMenu {
     @ObservationIgnored private var firstNod: Sample?
     @ObservationIgnored private var aimedAtItemAt: TimeInterval?
     @ObservationIgnored private var nodReturn: NodReturn?
-    @ObservationIgnored private var nodLandingAction: Action?
     @ObservationIgnored private var recenterStartedAt: TimeInterval?
     @ObservationIgnored private var settling: (attitude: simd_quatd, time: TimeInterval)?
     @ObservationIgnored private var cursorOrigin: simd_quatd?
@@ -160,9 +173,15 @@ final class HeadGestureMenu {
         close()
     }
 
-    func setListActions(disabled: Set<Action>, menuDisabled: Set<Action>) {
+    func setListActions(disabled: Set<Action>, menuDisabled: Set<Action>, showsTabs: Bool) {
+        self.showsTabs = showsTabs
         listDisabledActions = disabled
         listMenuDisabledActions = menuDisabled
+    }
+
+    func didChangeTab() {
+        resetWaveform()
+        previousListSlot = nil
     }
 
     func update(
@@ -221,10 +240,12 @@ final class HeadGestureMenu {
 
         let returningFromNod = nodReturn != nil || returnedNod != nil
         if let nodReturn {
-            if case .opening(let peak) = nodReturn,
+            if case .opening(let peak) = nodReturn, let cursorOrigin,
                simd_length(Self.pointingAngles(peak.inverse * attitude, right: screenRight, up: screenUp))
-                <= Self.settlingTolerance {
-                // 開くうなずきが元の向きに戻ったら、停止を待たずに項目へ向けられる。
+                <= Self.settlingTolerance,
+               simd_length(Self.pointingAngles(cursorOrigin.inverse * attitude, right: screenRight, up: screenUp))
+                <= Self.centerRadius {
+                // 最初に定めた中央まで戻れば、停止を待たずに項目へ向けられる。
                 self.nodReturn = nil
                 settling = nil
             } else if settledAttitude(attitude, right: screenRight, up: screenUp, time: time) != nil {
@@ -303,7 +324,6 @@ final class HeadGestureMenu {
         resetWaveform()
         aimedAtItemAt = nil
         nodReturn = nil
-        nodLandingAction = nil
         recenterStartedAt = nil
         settling = nil
         if !keepingCenter { cursorOrigin = nil }
@@ -386,14 +406,17 @@ final class HeadGestureMenu {
         restingPeak = nil
     }
 
-    private static func cursorPosition(for offset: SIMD2<Double>) -> (cursor: SIMD2<Double>, outside: Bool) {
-        let rawCursor = offset / (12 * degree)
-        let cursor = SIMD2(
-            min(max(rawCursor.x, -Self.cursorLimit.x), Self.cursorLimit.x),
-            min(max(rawCursor.y, -Self.cursorLimit.y), Self.cursorLimit.y)
-        )
+    private func cursorPosition(for offset: SIMD2<Double>) -> (cursor: SIMD2<Double>, outside: Bool) {
+        let rawCursor = offset / (12 * Self.degree)
+        let x = min(max(rawCursor.x, -Self.cursorLimit.x), Self.cursorLimit.x)
+        let topItem = visibleItems.first {
+            $0.bounds.minY > Self.cursorLimit.y && $0.action != .currentTab
+                && x >= $0.bounds.minX && x < $0.bounds.maxX
+        }
+        let upperLimit = topItem.map { $0.bounds.maxY - 0.02 } ?? Self.cursorLimit.y
+        let y = min(max(rawCursor.y, -Self.cursorLimit.y), upperLimit)
         let outside = abs(rawCursor.x) > 2 || abs(rawCursor.y) > 2
-        return (cursor, outside)
+        return (SIMD2(x, y), outside)
     }
 
     private func item(at offset: SIMD2<Double>) -> Item? {
@@ -401,27 +424,28 @@ final class HeadGestureMenu {
         if simd_length(offset) <= Self.centerRadius + 1e-9 {
             return visibleItems.first { $0.action == .closeMenu }
         }
-        let (cursor, outside) = Self.cursorPosition(for: offset)
+        let (cursor, outside) = cursorPosition(for: offset)
+        guard !outside else { return nil }
+        let rawY = offset.y / (12 * Self.degree)
+        if mode == .list, showsTabs,
+           let label = visibleItems.first(where: { $0.action == .currentTab }),
+           rawY >= label.bounds.minY, cursor.x >= label.bounds.minX, cursor.x < label.bounds.maxX {
+            return label
+        }
         let point = CGPoint(x: cursor.x, y: cursor.y)
-        return outside ? nil : visibleItems.first { $0.bounds.contains(point) }
+        return visibleItems.first { $0.bounds.contains(point) }
     }
 
     private func updateSelection(
         _ previous: Presentation, offset: SIMD2<Double>, attitude: simd_quatd,
         right: SIMD3<Double>, up: SIMD3<Double>, time: TimeInterval, elapsed: TimeInterval, returningFromNod: Bool
     ) -> Action? {
-        var (cursor, outside) = Self.cursorPosition(for: offset)
+        var (cursor, outside) = cursorPosition(for: offset)
         let hovered = item(at: offset)
         let nodInProgress = nod != nil || nodReturn != nil
         if mode != .list {
-            if returningFromNod {
-                nodLandingAction = hovered?.action == .closeMenu ? nil : hovered?.action
-            } else if hovered?.action != nodLandingAction {
-                nodLandingAction = nil
-            }
-
             let isNearCenter = hovered?.action == .closeMenu
-            if !returningFromNod, hovered != nil, !isNearCenter, nodLandingAction == nil, aimedAtItemAt == nil {
+            if !returningFromNod, hovered != nil, !isNearCenter, aimedAtItemAt == nil {
                 aimedAtItemAt = time
             }
             if aimedAtItemAt == nil, isNearCenter, !nodInProgress {
@@ -447,9 +471,8 @@ final class HeadGestureMenu {
             }
         }
         let itemLocked = mode == .list && waitsForItemExit && item?.completion == .waitForExit
-        let atNodLanding = action != nil && action == nodLandingAction
         let isInitialMenuCenter = action == .closeMenu && aimedAtItemAt == nil
-        let canAccumulateDwell = !itemLocked && !atNodLanding && (!returningFromNod || isInitialMenuCenter)
+        let canAccumulateDwell = !itemLocked && (!returningFromNod || isInitialMenuCenter)
         if action == previous.highlightedAction, canAccumulateDwell {
             selectionDuration += elapsed
         } else {
