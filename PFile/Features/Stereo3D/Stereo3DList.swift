@@ -279,12 +279,13 @@ final class Stereo3DList {
     private func updateActions() {
         let visibleCount = pageItems.count
         let listLocked = isLoading || loadFailed || waitsForMenuAfterBackground
-        var disabled: Set<HeadGestureMenu.Action> = [.currentTab]
+        var disabled: Set<HeadGestureMenu.Action> = []
         for index in 0..<Self.pageSize where listLocked || index >= visibleCount {
             disabled.insert(.item(index))
         }
         if listLocked || page == 0 { disabled.insert(.previousPage) }
         if listLocked || page + 1 >= pageCount { disabled.insert(.nextPage) }
+        if waitsForMenuAfterBackground { disabled.insert(.exitStereo) }
         if waitsForMenuAfterBackground || tabIndex == 0 { disabled.insert(.previousTab) }
         if waitsForMenuAfterBackground || tabIndex == tabs.count - 1 { disabled.insert(.nextTab) }
 

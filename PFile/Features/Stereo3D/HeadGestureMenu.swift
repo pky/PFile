@@ -11,7 +11,7 @@ final class HeadGestureMenu {
         case back, closeMenu, forward
         case backMinute, showList, forwardMinute
         case item(Int), previousPage, nextPage
-        case previousTab, currentTab, nextTab
+        case previousTab, nextTab
         case parentFolder, resumeVideo, exitStereo
     }
 
@@ -79,7 +79,7 @@ final class HeadGestureMenu {
         topItem(.exitStereo, x: 0)
     ]
 
-    static let listItems: [Item] = [
+    private static let listItems: [Item] = [
         Item(.item(0), x: -0.65, y: 0.48, dwellTime: 2, completion: .waitForExit),
         Item(.item(1), x: 0, y: 0.48, dwellTime: 2, completion: .waitForExit),
         Item(.item(2), x: 0.65, y: 0.48, dwellTime: 2, completion: .waitForExit),
@@ -87,7 +87,8 @@ final class HeadGestureMenu {
         Item(.nextPage, x: 0.65, y: 0, completion: .repeatAction),
         Item(.item(3), x: -0.65, y: -0.48, dwellTime: 2, completion: .waitForExit),
         Item(.item(4), x: 0, y: -0.48, dwellTime: 2, completion: .waitForExit),
-        Item(.item(5), x: 0.65, y: -0.48, dwellTime: 2, completion: .waitForExit)
+        Item(.item(5), x: 0.65, y: -0.48, dwellTime: 2, completion: .waitForExit),
+        topItem(.exitStereo, x: 0)
     ]
 
     private static func topItem(_ action: Action, x: CGFloat, completion: Item.Completion = .close) -> Item {
@@ -96,7 +97,6 @@ final class HeadGestureMenu {
 
     private static let tabItems: [Item] = [
         topItem(.previousTab, x: -0.65, completion: .repeatAction),
-        topItem(.currentTab, x: 0),
         topItem(.nextTab, x: 0.65, completion: .repeatAction)
     ]
     private static let listItemsWithTabs = listItems + tabItems
@@ -410,7 +410,7 @@ final class HeadGestureMenu {
         let rawCursor = offset / (12 * Self.degree)
         let x = min(max(rawCursor.x, -Self.cursorLimit.x), Self.cursorLimit.x)
         let topItem = visibleItems.first {
-            $0.bounds.minY > Self.cursorLimit.y && $0.action != .currentTab
+            $0.bounds.minY > Self.cursorLimit.y
                 && x >= $0.bounds.minX && x < $0.bounds.maxX
         }
         let upperLimit = topItem.map { $0.bounds.maxY - 0.02 } ?? Self.cursorLimit.y
@@ -426,12 +426,6 @@ final class HeadGestureMenu {
         }
         let (cursor, outside) = cursorPosition(for: offset)
         guard !outside else { return nil }
-        let rawY = offset.y / (12 * Self.degree)
-        if mode == .list, showsTabs,
-           let label = visibleItems.first(where: { $0.action == .currentTab }),
-           rawY >= label.bounds.minY, cursor.x >= label.bounds.minX, cursor.x < label.bounds.maxX {
-            return label
-        }
         let point = CGPoint(x: cursor.x, y: cursor.y)
         return visibleItems.first { $0.bounds.contains(point) }
     }

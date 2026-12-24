@@ -36,14 +36,14 @@ struct Stereo3DListView: View {
                                 .frame(width: cellWidth * (presentation?.dwellProgress ?? 0))
                         }
                     }
-                    .background(.white.opacity(slot.action == .currentTab ? 0 : highlighted ? 0.17 : 0.1))
+                    .background(.white.opacity(highlighted ? 0.17 : 0.1))
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                     .overlay {
                         if highlighted {
                             RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.8))
                         }
                     }
-                    .opacity(slot.action != .currentTab && list.gesture.disabledActions.contains(slot.action) ? 0.35 : 1)
+                    .opacity(list.gesture.disabledActions.contains(slot.action) ? 0.35 : 1)
                     .opacity(isEmpty(slot.action, items: items) ? 0 : 1)
                     .position(x: (1 + slot.bounds.midX) * scale, y: (1 - slot.bounds.midY) * scale)
             }
@@ -92,13 +92,8 @@ struct Stereo3DListView: View {
             pageTile(list.tabTitle(offset: -1), icon: "chevron.left", width: width)
         case .nextTab:
             pageTile(list.tabTitle(offset: 1), icon: "chevron.right", width: width)
-        case .currentTab:
-            Text(list.tabTitle() ?? "")
-                .font(.system(size: min(11, width * 0.17), weight: .medium))
-                .lineLimit(2)
-                .minimumScaleFactor(0.65)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 3)
+        case .exitStereo:
+            pageTile("一覧を閉じる", icon: "xmark", width: width)
         default: EmptyView()
         }
     }
@@ -152,6 +147,7 @@ struct Stereo3DListView: View {
     @ViewBuilder
     private func guidance(items: [DirectoryItem]) -> some View {
         VStack(spacing: 3) {
+            if !list.loadFailed, !list.tabLoadFailed { Text(list.contentName).lineLimit(1) }
             if list.isLoading {
                 Text("読み込み中")
             } else if list.loadFailed {
@@ -163,7 +159,6 @@ struct Stereo3DListView: View {
             } else if items.isEmpty {
                 Text(list.tabID == .browse ? "フォルダや動画がありません" : "動画がありません")
             } else {
-                if list.tabID == .browse { Text(list.contentName).lineLimit(1) }
                 Text("\(list.page + 1) / \(list.pageCount)").monospacedDigit()
             }
             if list.waitsForMenuAfterBackground {

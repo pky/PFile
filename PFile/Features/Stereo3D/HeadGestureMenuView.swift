@@ -93,8 +93,8 @@ struct HeadGestureMenuView: View {
         case .forwardMinute: ("goforward.60", "60秒進む")
         case .parentFolder: ("folder", "上のフォルダへ")
         case .resumeVideo: ("play.fill", "動画に戻る")
-        case .exitStereo: ("xmark", menu.mode == .playback ? "動画を閉じる" : "3D を終了")
-        case .item, .previousPage, .nextPage, .previousTab, .currentTab, .nextTab: ("", "")
+        case .exitStereo: ("xmark", menu.mode == .playback ? "動画を閉じる" : "一覧を閉じる")
+        case .item, .previousPage, .nextPage, .previousTab, .nextTab: ("", "")
         }
     }
 }

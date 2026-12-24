@@ -314,8 +314,6 @@ struct Stereo3DListTests {
         }
         #expect(list.gesture.mode == .list)
         #expect(input.selections.isEmpty)
-        input.hold(0, 11.04, seconds: 2.1)
-        #expect(input.selections.isEmpty)
         input.hold(7.8, 0, seconds: 1.6)
         #expect(list.page == 1)
         input.hold(-7.8, 11.04, seconds: 0.3)
@@ -377,6 +375,32 @@ struct Stereo3DListTests {
         #expect(list.tabID == .history)
     }
 
+    @Test("一覧の上端の中央に2秒向けると一覧を閉じる", arguments: [false, true])
+    func closingTheList(hasTabs: Bool) {
+        let list = hasTabs ? tabbedList() : historyList(historyVideos(count: 6))
+        let input = HeadInput(list: list)
+        list.show()
+        input.hold(0, 0, seconds: 0.6)
+        input.move(to: [0, 11.04])
+        input.hold(0, 11.04, seconds: 1.5)
+        #expect(!input.didExit)
+        input.hold(0, 11.04, seconds: 0.6)
+        #expect(input.didExit)
+        #expect(input.selections.isEmpty)
+    }
+
+    @Test("ゴーグルをつけ直した直後は、2回うなずくまで一覧を閉じない")
+    func closingTheListIsLockedAfterBackground() {
+        let list = tabbedList()
+        let input = HeadInput(list: list)
+        list.show()
+        list.suspend()
+        list.resumeAfterBackground()
+        input.hold(0, 0, seconds: 0.6)
+        input.hold(0, 11.04, seconds: 3)
+        #expect(!input.didExit)
+    }
+
     private func tabbedList() -> Stereo3DList {
         Stereo3DList(
             tabs: [
@@ -427,6 +451,7 @@ struct Stereo3DListTests {
     private final class HeadInput {
         let list: Stereo3DList
         var selections: [Stereo3DList.Selection] = []
+        private(set) var didExit = false
         private var tick = 0
         private var pointing = SIMD2<Double>.zero
 
@@ -462,10 +487,10 @@ struct Stereo3DListTests {
             let up: SIMD3<Double> = [0, 1, 0]
             let attitude = simd_quatd(angle: -target.x * .pi / 180, axis: up)
                 * simd_quatd(angle: target.y * .pi / 180, axis: right)
-            if case .play(let selection) = list.update(
-                attitude: attitude, screenRight: right, screenUp: up, time: Double(tick) / 60
-            ) {
-                selections.append(selection)
+            switch list.update(attitude: attitude, screenRight: right, screenUp: up, time: Double(tick) / 60) {
+            case .play(let selection): selections.append(selection)
+            case .exit: didExit = true
+            case .resumeVideo, nil: break
             }
         }
     }
