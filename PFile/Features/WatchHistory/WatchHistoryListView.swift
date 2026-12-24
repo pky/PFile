@@ -335,7 +335,7 @@ struct WatchHistoryListView: View {
         viewModel: WatchHistoryListViewModel
     ) {
         let manager = appEnvironment.smbClientManager
-        let entries = viewModel.histories.compactMap { video -> (UUID, Stereo3DPlayerViewModel.PlaybackResolver)? in
+        let entries = viewModel.histories.compactMap { video -> (UUID, Stereo3DList.Video)? in
             guard Stereo3DPlayerViewModel.supports(video.fileName),
                   let connection = viewModel.sourceConnection(for: video),
                   connection.serviceType == .smb else { return nil }
@@ -345,9 +345,21 @@ struct WatchHistoryListView: View {
                 startPosition: video.lastPositionSeconds,
                 resumesPlayback: true
             )
-            return (video.id, {
+            let entry = Stereo3DList.Video(
+                item: fallback.item,
+                thumbnail: {
+                    guard !video.isDeleted, video.modelContext != nil else { return nil }
+                    return viewModel.thumbnail(for: video)
+                },
+                loadThumbnail: {
+                    guard !video.isDeleted, video.modelContext != nil else { return }
+                    await viewModel.loadThumbnail(for: video)
+                }
+            ) {
                 guard !video.isDeleted, video.modelContext != nil else { return fallback }
-                let resolved = await viewModel.resolvePlayableHistory(video, smbClientManager: manager)
+                let resolutionManager = SMBClientManager()
+                defer { resolutionManager.disconnect(for: connection.id) }
+                let resolved = await viewModel.resolvePlayableHistory(video, smbClientManager: resolutionManager)
                 guard !resolved.isDeleted, resolved.modelContext != nil else { return fallback }
                 return Stereo3DPlayerViewModel.Playback(
                     item: resolved.toDirectoryItem(),
@@ -355,12 +367,15 @@ struct WatchHistoryListView: View {
                     startPosition: resolved.lastPositionSeconds,
                     resumesPlayback: true
                 )
-            })
+            }
+            return (video.id, entry)
         }
         guard let index = entries.firstIndex(where: { $0.0 == history.id }) else { return }
+        let list = Stereo3DList(history: entries.map { $0.1 })
+        guard let selection = list.selection(at: index) else { return }
         stereo3DPlayer = Stereo3DPlayerViewModel(
-            playlist: entries.map { $0.1 },
-            startingAt: index,
+            list: list,
+            selection: selection,
             smbClientManager: manager,
             playbackHistoryService: appEnvironment.playbackHistoryService
         )

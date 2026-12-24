@@ -9,14 +9,7 @@ import UIKit
 @MainActor
 @Observable
 final class Stereo3DPlayerViewModel: Identifiable {
-    struct Playback {
-        let item: DirectoryItem
-        let connection: RemoteConnection
-        let startPosition: Double
-        let resumesPlayback: Bool
-    }
-
-    typealias PlaybackResolver = @MainActor () async -> Playback
+    typealias Playback = Stereo3DList.Playback
 
     private(set) var renderer: Stereo3DRealtimeRenderer?
     private(set) var errorMessage: String?
@@ -24,6 +17,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private(set) var isBuffering = false
     private(set) var wantsToPlay = true
     private(set) var showsControls = false
+    private(set) var isBrowsing = false
     private(set) var closeRequested = false
     private(set) var duration = 0.0
     private(set) var position = 0.0
@@ -36,15 +30,17 @@ final class Stereo3DPlayerViewModel: Identifiable {
     static let eyeShiftRange = 0.0...0.25
     private static let eyeShiftKey = "stereo3D.eyeShift"
 
-    private let playlist: [PlaybackResolver]
+    let list: Stereo3DList
     private let smbClientManager: SMBClientManager
     private let playbackHistoryService: PlaybackHistoryService
-    let headGestureMenu = HeadGestureMenu()
+    var headGestureMenu: HeadGestureMenu { list.gesture }
     @ObservationIgnored private let motionManager = CMMotionManager()
     @ObservationIgnored private var motionSession: UUID?
     @ObservationIgnored private let sessionID = UUID()
-    @ObservationIgnored private var playlistIndex: Int
-    @ObservationIgnored private var resumePositions: [Int: Double] = [:]
+    @ObservationIgnored private var selection: Stereo3DList.Selection
+    @ObservationIgnored private var resumePositions: [Stereo3DList.VideoLocation: Double] = [:]
+    @ObservationIgnored private var lastPlayed: (selection: Stereo3DList.Selection, position: Double)?
+    @ObservationIgnored private var overridePositionForSetup: Double?
     @ObservationIgnored private var playback: Playback?
     @ObservationIgnored private var playbackID: UUID?
     @ObservationIgnored private var controller: AVPlayerVideoController?
@@ -52,25 +48,26 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var client: SMB2Manager?
     @ObservationIgnored private var setupTask: Task<Void, Never>?
     @ObservationIgnored private var isActive = false
+    @ObservationIgnored private var isInBackground = false
     @ObservationIgnored private var hasPlayed = false
     @ObservationIgnored private var backgroundPlaybackIntent: Bool?
     @ObservationIgnored private var hideControlsTask: Task<Void, Never>?
     @ObservationIgnored private var isAdjustingEyeShift = false
 
     init(
-        playlist: [PlaybackResolver],
-        startingAt index: Int,
+        list: Stereo3DList,
+        selection: Stereo3DList.Selection,
         smbClientManager: SMBClientManager,
         playbackHistoryService: PlaybackHistoryService
     ) {
-        self.playlist = playlist
-        self.playlistIndex = index
+        self.list = list
+        self.selection = selection
         self.smbClientManager = smbClientManager
         self.playbackHistoryService = playbackHistoryService
     }
 
     static func supports(_ name: String) -> Bool {
-        ["mp4", "m4v", "mov"].contains((name as NSString).pathExtension.lowercased())
+        Stereo3DList.supports(name)
     }
 
     func start() {
@@ -79,10 +76,17 @@ final class Stereo3DPlayerViewModel: Identifiable {
         closeRequested = false
         OrientationService.shared.activate(fixed: .landscape, contextID: sessionID)
         UIApplication.shared.isIdleTimerDisabled = true
-        if backgroundPlaybackIntent == nil { startPlayback() }
+        guard !isInBackground else { return }
+        if isBrowsing {
+            list.show()
+            startHeadMotionIfNeeded()
+        } else {
+            startPlayback()
+        }
     }
 
-    private func startPlayback() {
+    private func startPlayback(at overridePosition: Double? = nil) {
+        overridePositionForSetup = overridePosition
         position = 0
         duration = 0
         scrubPosition = nil
@@ -99,19 +103,24 @@ final class Stereo3DPlayerViewModel: Identifiable {
             return
         }
         updateMenuActions()
-        let index = playlistIndex
-        let resolve = playlist[index]
+        let resolve = selection.video.resolve
         let id = UUID()
         playbackID = id
+        startHeadMotionIfNeeded()
         setupTask = Task {
             defer {
-                if playbackID == id { setupTask = nil }
+                if playbackID == id {
+                    setupTask = nil
+                    overridePositionForSetup = nil
+                }
             }
             do {
                 try Task.checkCancellation()
                 let playback = await resolve()
                 try Task.checkCancellation()
-                let startPosition = playback.resumesPlayback ? resumePositions[index] ?? playback.startPosition : 0
+                guard playbackID == id else { return }
+                let startPosition = overridePosition
+                    ?? (playback.resumesPlayback ? resumePositions[playback.location] ?? playback.startPosition : 0)
                 self.playback = playback
                 position = startPosition
                 try await preparePlayback(playback, startPosition: startPosition, id: id)
@@ -123,8 +132,11 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func stop() {
+        list.suspend()
         stopPlayback()
+        isInBackground = false
         backgroundPlaybackIntent = nil
+        overridePositionForSetup = nil
         guard isActive else { return }
         isActive = false
         OrientationService.shared.deactivate(contextID: sessionID)
@@ -134,11 +146,11 @@ final class Stereo3DPlayerViewModel: Identifiable {
     func closePlayback() {
         guard !closeRequested else { return }
         closeRequested = true
-        stopPlayback()
+        stop()
     }
 
-    private func stopPlayback() {
-        stopHeadMotion()
+    private func stopPlayback(keepingHeadMotion: Bool = false) {
+        if !keepingHeadMotion { stopHeadMotion() }
         savePlaybackProgress()
         hasPlayed = false
         playbackID = nil
@@ -158,7 +170,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func toggleControls() {
-        guard errorMessage == nil else { return }
+        guard hasFrame, !isBrowsing, errorMessage == nil else { return }
         showsControls.toggle()
         if showsControls { headGestureMenu.close() }
         scheduleControlsHide()
@@ -186,7 +198,13 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func suspendPlaybackForBackground() {
-        guard !closeRequested, backgroundPlaybackIntent == nil else { return }
+        guard !closeRequested, !isInBackground else { return }
+        isInBackground = true
+        if isBrowsing {
+            list.suspend()
+            stopHeadMotion()
+            return
+        }
         backgroundPlaybackIntent = controller?.intendsToPlay ?? wantsToPlay
         if setupTask != nil {
             stopPlayback()
@@ -200,12 +218,15 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     private func savePlaybackProgress() {
-        guard hasPlayed, let controller, let playback else { return }
+        guard hasFrame, hasPlayed, let controller, let playback else { return }
         let (item, connection) = (playback.item, playback.connection)
         let position = controller.isSeeking ? controller.fallbackPositionSeconds : self.position
         let duration = self.duration
         let safePosition = max(0, position)
-        resumePositions[playlistIndex] = duration > 0 && duration - safePosition <= 10 ? 0 : safePosition
+        let resumePosition = duration > 0 && duration - safePosition <= 10 ? 0 : safePosition
+        lastPlayed = (selection, resumePosition)
+        resumePositions[playback.location] = resumePosition
+        list.markPlayed(selection)
         let previousSave = historySaveTask
         historySaveTask = Task { [playbackHistoryService, connection, item] in
             // サムネイル取得を待つ間に次の保存が先に完了するのを防ぐ。
@@ -222,9 +243,19 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     func resumePlaybackAfterBackgroundIfNeeded() {
-        guard let shouldResume = backgroundPlaybackIntent else { return }
-        backgroundPlaybackIntent = nil
+        guard isInBackground else { return }
+        isInBackground = false
         guard isActive, !closeRequested else { return }
+        if isBrowsing {
+            list.resumeAfterBackground()
+            startHeadMotionIfNeeded()
+            return
+        }
+        guard let shouldResume = backgroundPlaybackIntent else {
+            startPlayback(at: overridePositionForSetup)
+            return
+        }
+        backgroundPlaybackIntent = nil
         if errorMessage != nil {
             startHeadMotionIfNeeded()
             return
@@ -232,7 +263,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         renderer?.setSuspended(false)
         startHeadMotionIfNeeded()
         guard let controller else {
-            startPlayback()
+            startPlayback(at: overridePositionForSetup)
             return
         }
         if shouldResume {
@@ -332,11 +363,10 @@ final class Stereo3DPlayerViewModel: Identifiable {
         renderer.configure(transform: transform, format: formats.first)
         renderer.eyeShift = Float(eyeShift)
         self.renderer = renderer
-        startHeadMotionIfNeeded()
     }
 
     private func startHeadMotionIfNeeded() {
-        guard isActive, !closeRequested, renderer != nil || errorMessage != nil, backgroundPlaybackIntent == nil,
+        guard isActive, !closeRequested, !isInBackground,
               motionSession == nil, motionManager.isDeviceMotionAvailable else { return }
 
         let session = UUID()
@@ -359,7 +389,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     private func updateHeadGesture(_ motion: CMDeviceMotion) {
-        guard errorMessage != nil || (hasFrame && !showsControls) else { return }
+        guard isBrowsing || errorMessage != nil || !showsControls else { return }
         let scene = UIApplication.shared.connectedScenes
             .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene
         let right: SIMD3<Double>
@@ -372,12 +402,23 @@ final class Stereo3DPlayerViewModel: Identifiable {
             right = [0, 1, 0]
             up = [-1, 0, 0]
         default:
-            headGestureMenu.close()
+            if !isBrowsing { headGestureMenu.close() }
             return
         }
 
         let q = motion.attitude.quaternion
         let attitude = simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w)
+        if isBrowsing {
+            switch list.update(attitude: attitude, screenRight: right, screenUp: up, time: motion.timestamp) {
+            case .play(let selection): playFromList(selection)
+            case .resumeVideo:
+                if let lastPlayed { playFromList(lastPlayed.selection, at: lastPlayed.position) }
+            case .exit: closePlayback()
+            case nil: break
+            }
+            return
+        }
+
         switch headGestureMenu.update(attitude: attitude, screenRight: right, screenUp: up, time: motion.timestamp) {
         case .previousVideo: switchVideo(by: -1)
         case .nextVideo: switchVideo(by: 1)
@@ -386,17 +427,31 @@ final class Stereo3DPlayerViewModel: Identifiable {
         case .forward: seekByHeadGesture(10)
         case .backMinute: seekByHeadGesture(-60)
         case .forwardMinute: seekByHeadGesture(60)
-        case .closeVideo: closePlayback()
-        case .closeMenu, nil: break
+        case .showList: showList()
+        default: break
         }
     }
 
+    private func showList() {
+        stopPlayback(keepingHeadMotion: true)
+        isBrowsing = true
+        list.show(returningTo: selection, inheritingCenter: true)
+        startHeadMotionIfNeeded()
+    }
+
+    private func playFromList(_ selection: Stereo3DList.Selection, at position: Double? = nil) {
+        self.selection = selection
+        isBrowsing = false
+        headGestureMenu.showPlayback()
+        startPlayback(at: position)
+    }
+
     private func switchVideo(by offset: Int) {
-        let next = playlistIndex + offset
-        guard isActive, !closeRequested, backgroundPlaybackIntent == nil,
-              hasFrame || errorMessage != nil, setupTask == nil, playlist.indices.contains(next) else { return }
+        guard isActive, !closeRequested, !isInBackground,
+              hasFrame || errorMessage != nil, setupTask == nil,
+              let next = selection.offset(by: offset) else { return }
         stopPlayback()
-        playlistIndex = next
+        selection = next
         startPlayback()
     }
 
@@ -437,6 +492,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         renderer.onFirstFrame = { [weak self] in
             guard let self, self.playbackID == id else { return }
             self.hasFrame = true
+            self.updateMenuActions()
         }
         renderer.onFailure = { [weak self] message in
             guard let self, self.playbackID == id else { return }
@@ -450,14 +506,18 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     private func updateMenuActions(allowsVideoSwitching: Bool = true) {
+        if !hasFrame, errorMessage == nil {
+            headGestureMenu.disabledActions = Set(HeadGestureMenu.items.map(\.action)).subtracting([.showList, .closeMenu])
+            return
+        }
         var disabled: Set<HeadGestureMenu.Action> = []
         if errorMessage != nil {
             disabled = [.togglePlayback, .back, .forward, .backMinute, .forwardMinute]
         }
-        if !allowsVideoSwitching || playlistIndex == playlist.startIndex {
+        if !allowsVideoSwitching || selection.offset(by: -1) == nil {
             disabled.insert(.previousVideo)
         }
-        if !allowsVideoSwitching || playlistIndex == playlist.endIndex - 1 {
+        if !allowsVideoSwitching || selection.offset(by: 1) == nil {
             disabled.insert(.nextVideo)
         }
         headGestureMenu.disabledActions = disabled

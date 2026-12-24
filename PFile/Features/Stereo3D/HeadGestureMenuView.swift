@@ -25,10 +25,10 @@ struct HeadGestureMenuView: View {
         presentation: HeadGestureMenu.Presentation, width: CGFloat, isPlaying: Bool, time: String?
     ) -> some View {
         let scale = width / 2
-        let gridBottom = HeadGestureMenu.items.map { (1 - $0.bounds.minY) * scale }.max() ?? 0
+        let gridBottom = menu.visibleItems.map { (1 - $0.bounds.minY) * scale }.max() ?? 0
         return VStack(spacing: 6) {
             ZStack(alignment: .topLeading) {
-                ForEach(HeadGestureMenu.items) { item in
+                ForEach(menu.visibleItems) { item in
                     let highlighted = presentation.highlightedAction == item.action
                     let label = label(for: item.action, isPlaying: isPlaying)
                     let buttonWidth = item.bounds.width * scale
@@ -89,8 +89,12 @@ struct HeadGestureMenuView: View {
         case .closeMenu: ("xmark.circle", "メニューを閉じる")
         case .forward: ("goforward.10", "10秒進む")
         case .backMinute: ("gobackward.60", "60秒戻る")
-        case .closeVideo: ("xmark", "動画を閉じる")
+        case .showList: ("rectangle.grid.2x2", "一覧に戻る")
         case .forwardMinute: ("goforward.60", "60秒進む")
+        case .parentFolder: ("folder", "上のフォルダへ")
+        case .resumeVideo: ("play.fill", "動画に戻る")
+        case .exitStereo: ("xmark", "3D を終了")
+        case .item, .previousPage, .nextPage: ("", "")
         }
     }
 }

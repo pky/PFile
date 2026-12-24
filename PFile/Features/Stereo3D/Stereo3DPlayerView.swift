@@ -22,7 +22,10 @@ struct Stereo3DPlayerView: View {
             .onTapGesture { viewModel.toggleControls() }
             .accessibilityHidden(true)
 
-            if let error = viewModel.errorMessage {
+            if viewModel.isBrowsing {
+                Stereo3DListView(list: viewModel.list, eyeShift: viewModel.eyeShift)
+                closeButton
+            } else if let error = viewModel.errorMessage {
                 if viewModel.headGestureMenu.presentation == nil {
                     StereoEyeOverlay(eyeShift: viewModel.eyeShift) { width in
                         Text(error)
@@ -33,11 +36,9 @@ struct Stereo3DPlayerView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(error)
                 }
-                Button("閉じる", action: viewModel.closePlayback)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(20)
+                closeButton
             } else {
-                if !viewModel.hasFrame || viewModel.isBuffering {
+                if (!viewModel.hasFrame || viewModel.isBuffering), viewModel.headGestureMenu.presentation == nil {
                     ProgressView("読み込み中")
                         .allowsHitTesting(false)
                 }
@@ -45,13 +46,15 @@ struct Stereo3DPlayerView: View {
                     controls
                 }
             }
-            HeadGestureMenuView(menu: viewModel.headGestureMenu, eyeShift: viewModel.eyeShift) {
-                guard viewModel.errorMessage == nil else { return nil }
-                return (
-                    viewModel.wantsToPlay,
-                    Self.timeLabel(viewModel.displayedPosition),
-                    Self.timeLabel(viewModel.duration)
-                )
+            if !viewModel.isBrowsing {
+                HeadGestureMenuView(menu: viewModel.headGestureMenu, eyeShift: viewModel.eyeShift) {
+                    guard viewModel.errorMessage == nil else { return nil }
+                    return (
+                        viewModel.wantsToPlay,
+                        Self.timeLabel(viewModel.displayedPosition),
+                        Self.timeLabel(viewModel.duration)
+                    )
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -74,6 +77,12 @@ struct Stereo3DPlayerView: View {
                 break
             }
         }
+    }
+
+    private var closeButton: some View {
+        Button("閉じる", action: viewModel.closePlayback)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(20)
     }
 
     private var controls: some View {
