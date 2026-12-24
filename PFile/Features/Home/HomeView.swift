@@ -974,6 +974,7 @@ struct HomeView: View {
                 WatchHistoryListView(
                     isActive: selectedTab == .history,
                     sourceID: currentScopeID,
+                    stereoBrowsePath: remoteNavigationPath.last,
                     onReturnHome: returnToHome
                 )
                     .safeAreaInset(edge: .top, spacing: 0) {
@@ -989,6 +990,8 @@ struct HomeView: View {
                     ForEach(listsViewModel.lists) { list in
                         MediaListDetailView(
                             list: list,
+                            stereoLists: listsViewModel.lists,
+                            stereoBrowsePath: remoteNavigationPath.last,
                             isActive: selectedTab == .list(list.id),
                             onReturnHome: returnToHome
                         )

@@ -73,10 +73,13 @@ final class OrientationService {
     }
 
     private var activeScopes: [UUID: OrientationScope] = [:]
+    private var fixedModes: [UUID: OrientationMode] = [:]
     private var scopeOrder: [UUID] = []
 
     var mode: OrientationMode {
-        scopeOrder.last.flatMap { activeScopes[$0] }.map(mode(for:)) ?? .system
+        // 固定中は、背面の画面があとから有効になっても上書きさせない。
+        if let fixed = scopeOrder.last(where: { fixedModes[$0] != nil }).flatMap({ fixedModes[$0] }) { return fixed }
+        return scopeOrder.last.flatMap { activeScopes[$0] }.map(mode(for:)) ?? .system
     }
 
     private init() {
@@ -114,8 +117,17 @@ final class OrientationService {
         applyOrientationAfterViewUpdate()
     }
 
+    /// 利用者の向きの設定を書き換えずに、表示中だけ向きを固定する。
+    func activate(fixed fixedMode: OrientationMode, contextID: UUID) {
+        fixedModes[contextID] = fixedMode
+        scopeOrder.removeAll { $0 == contextID }
+        scopeOrder.append(contextID)
+        applyOrientationAfterViewUpdate()
+    }
+
     func deactivate(contextID: UUID) {
         activeScopes[contextID] = nil
+        fixedModes[contextID] = nil
         scopeOrder.removeAll { $0 == contextID }
         applyOrientationAfterViewUpdate()
     }
@@ -141,14 +153,17 @@ final class OrientationService {
             .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene
         else { return }
 
+        // 全画面で重ねた画面は対応する向きをキャッシュするため、要求の前に重なり順に再評価させる（iOS 16+）
+        var controller = windowScene.windows.first?.rootViewController
+        while let current = controller {
+            current.setNeedsUpdateOfSupportedInterfaceOrientations()
+            controller = current.presentedViewController
+        }
         let preferences = UIWindowScene.GeometryPreferences.iOS(
             interfaceOrientations: mode.interfaceOrientationMask
         )
         windowScene.requestGeometryUpdate(preferences) { error in
             print("[OrientationService] requestGeometryUpdate error: \(error)")
         }
-        // rootViewController に向きの再評価を要求する（iOS 16+）
-        windowScene.windows.first?.rootViewController?
-            .setNeedsUpdateOfSupportedInterfaceOrientations()
     }
 }

@@ -5,11 +5,16 @@ struct MediaListDetailView: View {
     @Environment(\.appEnvironment) private var appEnvironment
     @Environment(\.editMode) private var systemEditMode
     let list: MediaList
+    let stereoLists: [MediaList]
+    let stereoBrowsePath: String?
     var isActive: Bool = true
     var onReturnHome: (() async -> Void)? = nil
 
     @State private var viewModel: MediaListDetailViewModel?
     @State private var selectedRoute: MediaViewerRoute?
+#if !targetEnvironment(simulator)
+    @State private var stereo3DPlayer: Stereo3DPlayerViewModel?
+#endif
     @State private var showRenameAlert = false
     @State private var renameText = ""
     @State private var editMode: EditMode = .inactive
@@ -71,6 +76,13 @@ struct MediaListDetailView: View {
             MediaViewerContainerView(route: route, onReturnHome: onReturnHome)
                 .environment(\.appEnvironment, appEnvironment)
         }
+#if !targetEnvironment(simulator)
+        .fullScreenCover(item: $stereo3DPlayer, onDismiss: {
+            viewModel?.refreshFiles(reason: "viewer_dismissed")
+        }) { player in
+            Stereo3DPlayerView(viewModel: player)
+        }
+#endif
         .sheet(item: $thumbnailChoiceFile) { file in
             if let viewModel {
                 ThumbnailChoiceView(
@@ -269,6 +281,9 @@ struct MediaListDetailView: View {
                 .tag(file.id)
                 .contextMenu {
                     if !isEditing {
+#if !targetEnvironment(simulator)
+                        stereoPlaybackButton(file: file, viewModel: viewModel)
+#endif
                         if viewModel.canChooseThumbnail(for: file) {
                             Button {
                                 thumbnailChoiceFile = file
@@ -326,6 +341,9 @@ struct MediaListDetailView: View {
                     }
                     .contextMenu {
                         if !isEditing {
+#if !targetEnvironment(simulator)
+                            stereoPlaybackButton(file: file, viewModel: viewModel)
+#endif
                             if viewModel.canChooseThumbnail(for: file) {
                                 Button {
                                     thumbnailChoiceFile = file
@@ -347,6 +365,26 @@ struct MediaListDetailView: View {
         .overlay { emptyOrLoadingOverlay(viewModel: viewModel) }
         .refreshable { await viewModel.load() }
     }
+
+#if !targetEnvironment(simulator)
+    @ViewBuilder
+    private func stereoPlaybackButton(file: MediaFile, viewModel: MediaListDetailViewModel) -> some View {
+        if Stereo3DTabs.mediaConnection(for: file, viewModel: viewModel) != nil {
+            Button {
+                guard let (list, selection) = Stereo3DTabs(environment: appEnvironment).fromMediaList(
+                    selected: file, viewModel: viewModel, lists: stereoLists, browsePath: stereoBrowsePath
+                ) else { return }
+                stereo3DPlayer = Stereo3DPlayerViewModel(
+                    list: list, selection: selection,
+                    smbClientManager: appEnvironment.smbClientManager,
+                    playbackHistoryService: appEnvironment.playbackHistoryService
+                )
+            } label: {
+                Label("3D で再生", systemImage: "eyeglasses")
+            }
+        }
+    }
+#endif
 
     // MARK: - グリッドセル
 

@@ -19,6 +19,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
     private let startPositionSeconds: Double
     private let ownerID: String
     private let mediaID: String
+    private let videoOutput: AVPlayerItemVideoOutput?
     private lazy var resourceLoader = SMBResourceLoaderDelegate(
         dataSource: dataSource,
         contentType: contentType,
@@ -67,7 +68,8 @@ final class AVPlayerVideoController: @unchecked Sendable {
         fileName: String,
         startPositionSeconds: Double,
         ownerID: String,
-        mediaID: String
+        mediaID: String,
+        videoOutput: AVPlayerItemVideoOutput? = nil
     ) {
         self.dataSource = dataSource
         self.contentType = contentType
@@ -75,6 +77,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
         self.startPositionSeconds = startPositionSeconds
         self.ownerID = ownerID
         self.mediaID = mediaID
+        self.videoOutput = videoOutput
         // 独自ResourceLoaderではAVPlayerの将来到着予測を使わず、データ回復時に明示的に再開する。
         player.automaticallyWaitsToMinimizeStalling = false
     }
@@ -104,6 +107,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
         self.imageGenerator = generator
 
         let item = AVPlayerItem(asset: asset)
+        if let videoOutput { item.add(videoOutput) }
         item.preferredForwardBufferDuration = 0
         self.playerItem = item
 

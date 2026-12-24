@@ -132,6 +132,9 @@ private struct DirectoryContentView: View {
     @State private var showSearchSheet = false
     @State private var deletionSession: DeletionSession?
     @State private var thumbnailChoiceItem: DirectoryItem?
+#if !targetEnvironment(simulator)
+    @State private var stereo3DPlayer: Stereo3DPlayerViewModel?
+#endif
     @State private var orientationContextID = UUID()
 
     var body: some View {
@@ -229,6 +232,11 @@ private struct DirectoryContentView: View {
             MediaViewerContainerView(route: route, onReturnHome: onReturnHome)
                 .environment(\.appEnvironment, appEnvironment)
         }
+#if !targetEnvironment(simulator)
+        .fullScreenCover(item: $stereo3DPlayer) { player in
+            Stereo3DPlayerView(viewModel: player)
+        }
+#endif
         .sheet(isPresented: $showAddToListSheet) {
             if let viewModel {
                 AddToListSheet(
@@ -643,6 +651,23 @@ private struct DirectoryContentView: View {
                 } label: {
                     Label("サムネイルを選び直す", systemImage: "photo.on.rectangle.angled")
                 }
+#if !targetEnvironment(simulator)
+                if connection.serviceType == .smb, Stereo3DList.supports(item.name) {
+                    Button {
+                        let list = Stereo3DTabs(environment: appEnvironment)
+                            .fromBrowser(connection: connection, browser: viewModel)
+                        guard let selection = list.selection(for: item) else { return }
+                        stereo3DPlayer = Stereo3DPlayerViewModel(
+                            list: list,
+                            selection: selection,
+                            smbClientManager: appEnvironment.smbClientManager,
+                            playbackHistoryService: appEnvironment.playbackHistoryService
+                        )
+                    } label: {
+                        Label("3D で再生", systemImage: "eyeglasses")
+                    }
+                }
+#endif
             }
         } else if item.isPDF {
             Button {
@@ -676,15 +701,7 @@ private struct DirectoryContentView: View {
 
     private func openVideo(_ item: DirectoryItem, pageItems: [DirectoryItem]) {
         Task {
-            let resumePlayback = UserDefaults.standard.object(forKey: "Settings.resumePlayback") as? Bool ?? true
-            var startPosition: Double = 0
-            if resumePlayback {
-                startPosition = (try? await appEnvironment.watchHistoryRepository.fetchLastPosition(
-                    sourceID: source.id,
-                    filePath: item.path,
-                    fileId: item.fileId
-                )) ?? 0
-            }
+            let startPosition = await videoStartPosition(for: item)
             let pageSource = MediaViewerPageSource(
                 source: source,
                 items: pageItems,
@@ -695,6 +712,16 @@ private struct DirectoryContentView: View {
             )
             selectedRoute = pageSource.route(for: item)
         }
+    }
+
+    private func videoStartPosition(for item: DirectoryItem) async -> Double {
+        let resumePlayback = UserDefaults.standard.object(forKey: "Settings.resumePlayback") as? Bool ?? true
+        guard resumePlayback else { return 0 }
+        return (try? await appEnvironment.watchHistoryRepository.fetchLastPosition(
+            sourceID: source.id,
+            filePath: item.path,
+            fileId: item.fileId
+        )) ?? 0
     }
 
     // MARK: - Overlay
@@ -900,6 +927,9 @@ private struct FileBrowserSearchSheet: View {
     @State private var isSelectMode = false
     @State private var selectedPaths: Set<String> = []
     @State private var selectedRoute: MediaViewerRoute?
+#if !targetEnvironment(simulator)
+    @State private var stereo3DPlayer: Stereo3DPlayerViewModel?
+#endif
     @State private var showAddToListSheet = false
     @State private var recursiveItems: [DirectoryItem] = []
     @State private var isLoading = false
@@ -938,6 +968,26 @@ private struct FileBrowserSearchSheet: View {
                                 FileRowView(item: item, thumbnail: viewModel.thumbnail(for: item), showDetail: true)
                             }
                             .buttonStyle(.plain)
+#if !targetEnvironment(simulator)
+                            .contextMenu {
+                                if !isSelectMode, item.isVideo, !connection.isDeleted, connection.modelContext != nil,
+                                   connection.serviceType == .smb, Stereo3DList.supports(item.name) {
+                                    Button {
+                                        guard !connection.isDeleted, connection.modelContext != nil else { return }
+                                        let list = Stereo3DTabs(environment: appEnvironment)
+                                            .fromSearch(connection: connection, browser: viewModel, results: filteredItems)
+                                        guard let selection = list.selection(for: item) else { return }
+                                        stereo3DPlayer = Stereo3DPlayerViewModel(
+                                            list: list, selection: selection,
+                                            smbClientManager: appEnvironment.smbClientManager,
+                                            playbackHistoryService: appEnvironment.playbackHistoryService
+                                        )
+                                    } label: {
+                                        Label("3D で再生", systemImage: "eyeglasses")
+                                    }
+                                }
+                            }
+#endif
                         }
                     }
                     .task(id: item.path) {
@@ -1023,6 +1073,11 @@ private struct FileBrowserSearchSheet: View {
             )
             .environment(\.appEnvironment, appEnvironment)
         }
+#if !targetEnvironment(simulator)
+        .fullScreenCover(item: $stereo3DPlayer) { player in
+            Stereo3DPlayerView(viewModel: player)
+        }
+#endif
         .fullScreenCover(item: $selectedRoute) { route in
             MediaViewerContainerView(route: route, onReturnHome: onReturnHome)
                 .environment(\.appEnvironment, appEnvironment)
