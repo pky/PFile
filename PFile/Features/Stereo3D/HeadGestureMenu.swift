@@ -10,6 +10,8 @@ final class HeadGestureMenu {
         case previousVideo, togglePlayback, nextVideo
         case volumeUp, volumeDown, brightnessUp, brightnessDown
         case closeMenu, showList, seek
+        case backward60, backward10, forward10, forward60
+        case zoomOut, zoomIn
         case item(Int), previousPage, nextPage
         case previousTab, nextTab
         case parentFolder, resumeVideo, exitStereo
@@ -91,7 +93,13 @@ final class HeadGestureMenu {
         Item(.brightnessDown, x: 0.71, y: 0, dwellTime: 1, completion: .repeatAction, width: 0.42, height: 0.26),
         Item(.closeMenu, x: -0.71, y: -0.28, dwellTime: 2, width: 0.42, height: 0.26),
         Item(.showList, x: 0.71, y: -0.28, dwellTime: 2, width: 0.42, height: 0.26),
-        Item(.seek, x: 0, y: -0.56, dwellTime: 2, completion: .waitForExit, width: 1.84, height: 0.28)
+        Item(.seek, x: 0, y: -0.56, dwellTime: 2, completion: .waitForExit, width: 1.84, height: 0.28),
+        Item(.zoomOut, x: -0.71, y: 0.9, dwellTime: 1, completion: .repeatAction, width: 0.42, height: 0.26),
+        Item(.zoomIn, x: 0.71, y: 0.9, dwellTime: 1, completion: .repeatAction, width: 0.42, height: 0.26),
+        Item(.backward60, x: -0.76, y: -0.84, dwellTime: 1, completion: .repeatAction, width: 0.32, height: 0.26),
+        Item(.backward10, x: -0.42, y: -0.84, dwellTime: 1, completion: .repeatAction, width: 0.32, height: 0.26),
+        Item(.forward10, x: 0.42, y: -0.84, dwellTime: 1, completion: .repeatAction, width: 0.32, height: 0.26),
+        Item(.forward60, x: 0.76, y: -0.84, dwellTime: 1, completion: .repeatAction, width: 0.32, height: 0.26)
     ]
 
     private static let listItems: [Item] = [
@@ -129,6 +137,11 @@ final class HeadGestureMenu {
     private static let waveformWindow = 0.6
     // 頭を向けすぎても端の項目から外れないように、カーソルを外縁の内側で止める。
     private static let cursorLimit = SIMD2(0.9, 0.68)
+    private static let zoomRowEntry = 0.845
+    private static let skipRowEntry = -0.8
+    private static let outerRowActions: Set<Action> = [
+        .zoomOut, .zoomIn, .backward60, .backward10, .forward10, .forward60
+    ]
 
     private(set) var presentation: Presentation?
     private(set) var mode: Mode = .playback
@@ -435,7 +448,12 @@ final class HeadGestureMenu {
                 && x >= $0.bounds.minX && x < $0.bounds.maxX
         }
         let upperLimit = topItem.map { $0.bounds.maxY - 0.02 } ?? Self.cursorLimit.y
-        let y = min(max(rawCursor.y, -Self.cursorLimit.y), upperLimit)
+        let bottomItem = visibleItems.first {
+            $0.bounds.maxY < -Self.cursorLimit.y
+                && x >= $0.bounds.minX && x < $0.bounds.maxX
+        }
+        let lowerLimit = bottomItem.map { $0.bounds.minY + 0.02 } ?? -Self.cursorLimit.y
+        let y = min(max(rawCursor.y, lowerLimit), upperLimit)
         let outside = abs(rawCursor.x) > 2 || abs(rawCursor.y) > 2
         return (SIMD2(x, y), outside)
     }
@@ -482,7 +500,25 @@ final class HeadGestureMenu {
         right: SIMD3<Double>, up: SIMD3<Double>, time: TimeInterval, elapsed: TimeInterval, returningFromNod: Bool
     ) -> Action? {
         var (cursor, outside) = cursorPosition(for: offset)
-        let hovered = item(at: offset)
+        var hovered = item(at: offset)
+        // 上下に頭が揺れても隣の段へ移らないように、倍率とスキップの段は深く向けたときだけ選ぶ。
+        // 一度入った後は、項目の範囲から出るまで選択を保つ。
+        if mode == .playback, !outside, abs(cursor.y) > Self.cursorLimit.y,
+           cursor.y < Self.zoomRowEntry, cursor.y > Self.skipRowEntry,
+           !Self.outerRowActions.contains(previous.highlightedAction ?? .closeMenu) {
+            let limit = cursor.y > 0 ? Self.cursorLimit.y : -Self.cursorLimit.y
+            if let inner = visibleItems.first(where: {
+                $0.action != .togglePlayback && $0.bounds.contains(CGPoint(x: cursor.x, y: limit))
+            }) {
+                cursor.y = limit
+                hovered = inner
+            }
+        }
+        // 中央から斜め下のスキップへ向けた動きは、うなずきの戻りを待たずに決定できる。
+        if let nod, let hovered, hovered.bounds.maxY < -Self.cursorLimit.y,
+           nod.rightmost - nod.leftmost > Self.centerRadius {
+            self.nod = nil
+        }
         let nodInProgress = nod != nil || nodReturn != nil
         let isNearCenter = simd_length(offset) <= Self.centerRadius + 1e-9 || hovered?.bounds.contains(CGPoint.zero) == true
         if mode == .playback, seekIntent != .confirmed {

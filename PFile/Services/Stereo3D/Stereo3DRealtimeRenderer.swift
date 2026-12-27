@@ -65,6 +65,19 @@ private final class Stereo3DDepthWorker: @unchecked Sendable {
 
 @MainActor
 final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
+    nonisolated static func sourceSize(format: CMFormatDescription?, fallback: CGSize) -> CGSize {
+        guard let format else { return fallback }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        guard dimensions.width > 0, dimensions.height > 0 else { return fallback }
+        return CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
+    }
+
+    nonisolated static func outputSize(for size: CGSize) -> (width: Int, height: Int) {
+        let scale = min(1, 1920 / max(size.width, size.height))
+        return (max(2, Int((size.width * scale / 2).rounded()) * 2),
+                max(2, Int((size.height * scale / 2).rounded()) * 2))
+    }
+
     private struct Geometry {
         let sourceWidth: Int
         let sourceHeight: Int
@@ -76,22 +89,22 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
         init(buffer: CVPixelBuffer, transform: CGAffineTransform, format: CMFormatDescription?) throws {
             sourceWidth = CVPixelBufferGetWidth(buffer)
             sourceHeight = CVPixelBufferGetHeight(buffer)
-            let size = CGSize(width: sourceWidth, height: sourceHeight)
+            // 縮小後も元の座標で切り抜きと平行移動を計算し、最後に入力のUVへ正規化する。
+            let size = Stereo3DRealtimeRenderer.sourceSize(
+                format: format, fallback: CGSize(width: sourceWidth, height: sourceHeight)
+            )
             var aperture = CGRect(origin: .zero, size: size)
             var pixelAspectRatio: CGFloat = 1
 
             if let format {
-                let dimensions = CMVideoFormatDescriptionGetDimensions(format)
-                if dimensions.width == sourceWidth, dimensions.height == sourceHeight {
-                    let clean = CMVideoFormatDescriptionGetCleanAperture(format, originIsAtTopLeft: true)
+                let clean = CMVideoFormatDescriptionGetCleanAperture(format, originIsAtTopLeft: true)
+                if !clean.isEmpty, aperture.contains(clean) {
+                    aperture = clean
                     let display = CMVideoFormatDescriptionGetPresentationDimensions(
                         format, usePixelAspectRatio: true, useCleanAperture: true
                     )
-                    if !clean.isEmpty, aperture.contains(clean) {
-                        aperture = clean
-                        let ratio = display.width / clean.width
-                        if ratio.isFinite, ratio > 0 { pixelAspectRatio = ratio }
-                    }
+                    let ratio = display.width / clean.width
+                    if ratio.isFinite, ratio > 0 { pixelAspectRatio = ratio }
                 }
             }
             let corrected = CGAffineTransform(scaleX: pixelAspectRatio, y: 1).concatenating(transform)
@@ -100,9 +113,7 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
                   corrected.a * corrected.d != corrected.b * corrected.c else {
                 throw Stereo3DConversionError.unsupportedFormat
             }
-            let scale = min(1, 1920 / max(upright.width, upright.height))
-            eyeWidth = max(2, Int((upright.width * scale / 2).rounded()) * 2)
-            eyeHeight = max(2, Int((upright.height * scale / 2).rounded()) * 2)
+            (eyeWidth, eyeHeight) = Stereo3DRealtimeRenderer.outputSize(for: upright.size)
 
             let inverse = corrected.inverted()
             let origin = upright.origin.applying(inverse)
@@ -132,7 +143,7 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
     }
 
     let device: any MTLDevice
-    private let videoOutput: AVPlayerItemVideoOutput
+    private var videoOutput: AVPlayerItemVideoOutput
     private let queue: any MTLCommandQueue
     private let textureCache: CVMetalTextureCache
     private let orientPipeline: any MTLComputePipelineState
@@ -171,6 +182,10 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
 
     /// 左右の映像を内側へ寄せる量（片目幅に対する割合）。変えたら一時停止中でも描き直す。
     var eyeShift: Float = 0.139 {
+        didSet { needsPresentation = true }
+    }
+
+    var zoom: Float = 1 {
         didSet { needsPresentation = true }
     }
 
@@ -234,7 +249,8 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
         try await depthWorker.load()
     }
 
-    func configure(transform: CGAffineTransform, format: CMFormatDescription?) {
+    func configure(videoOutput: AVPlayerItemVideoOutput, transform: CGAffineTransform, format: CMFormatDescription?) {
+        self.videoOutput = videoOutput
         trackTransform = transform
         self.format = format
     }
@@ -296,11 +312,12 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
         let paused = canRead && isPlaybackPaused?() == true
         let needsPausedEstimate = paused && latestFrame != nil && latestDepth == nil && !depthInFlight
         let redrawDepth = paused && (needsDepthPresentation || needsPausedEstimate)
-        guard hasFrame || redrawDepth || (needsPresentation && stereoTexture != nil),
+        guard hasFrame || redrawDepth || (needsPresentation && latestFrame != nil),
               let drawable = view.currentDrawable,
               let command = queue.makeCommandBuffer() else { return }
         let newFrame = hasFrame ? videoOutput.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) : nil
         let buffer = newFrame ?? (redrawDepth ? latestFrame : nil)
+        guard buffer != nil || latestFrame != nil else { return }
 
         do {
             var sourceBacking: CVMetalTexture?
@@ -329,10 +346,12 @@ final class Stereo3DRealtimeRenderer: NSObject, MTKViewDelegate {
             }
             guard let stereoTexture else { return }
             var eyeShift = eyeShift
+            var zoom = zoom
             try encode(presentPipeline, on: command, output: drawable.texture) { encoder in
                 encoder.setTexture(stereoTexture, index: 0)
                 encoder.setTexture(drawable.texture, index: 1)
                 encoder.setBytes(&eyeShift, length: MemoryLayout.size(ofValue: eyeShift), index: 0)
+                encoder.setBytes(&zoom, length: MemoryLayout.size(ofValue: zoom), index: 1)
             }
             renderInputs = (buffer, sourceBacking)
             if generation != nil { depthInFlight = true }

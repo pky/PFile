@@ -342,7 +342,7 @@ struct HeadGestureMenuTests {
     }
 
     @Test(
-        "座位・横向き・仰向けで、2回のうなずきから頭の動きだけで11項目を操作できる",
+        "座位・横向き・仰向けで、2回のうなずきから頭の動きだけで17項目を操作できる",
         arguments: Posture.allCases, [false, true]
     )
     func doubleNodOpensMenu(posture: Posture, landscapeRight: Bool) throws {
@@ -534,25 +534,31 @@ struct HeadGestureMenuTests {
         }
 
         menu.disabledActions = []
-        let items: [(Action, Double, Double, Int, Bool)] = [
-            (.previousVideo, -0.71, 0.56, 90, false),
-            (.togglePlayback, 0, 0.56, 90, false),
-            (.nextVideo, 0.71, 0.56, 90, false),
-            (.volumeUp, -0.71, 0.28, 60, true),
-            (.volumeDown, -0.71, 0, 60, true),
-            (.brightnessUp, 0.71, 0.28, 60, true),
-            (.brightnessDown, 0.71, 0, 60, true),
-            (.closeMenu, -0.71, -0.28, 120, false),
-            (.showList, 0.71, -0.28, 120, false),
-            (.seek, 0, -0.56, 120, false),
-            (.exitStereo, 0, 0.85, 120, false)
+        let items: [(Action, Double, Double, Double, Int, Bool)] = [
+            (.previousVideo, -0.71, 0.56, 0.42, 90, false),
+            (.togglePlayback, 0, 0.56, 0.42, 90, false),
+            (.nextVideo, 0.71, 0.56, 0.42, 90, false),
+            (.volumeUp, -0.71, 0.28, 0.42, 60, true),
+            (.volumeDown, -0.71, 0, 0.42, 60, true),
+            (.brightnessUp, 0.71, 0.28, 0.42, 60, true),
+            (.brightnessDown, 0.71, 0, 0.42, 60, true),
+            (.closeMenu, -0.71, -0.28, 0.42, 120, false),
+            (.showList, 0.71, -0.28, 0.42, 120, false),
+            (.seek, 0, -0.56, 1.84, 120, false),
+            (.exitStereo, 0, 0.85, 0.42, 120, false),
+            (.zoomOut, -0.71, 0.9, 0.42, 60, true),
+            (.zoomIn, 0.71, 0.9, 0.42, 60, true),
+            (.backward60, -0.76, -0.84, 0.32, 60, true),
+            (.backward10, -0.42, -0.84, 0.32, 60, true),
+            (.forward10, 0.42, -0.84, 0.32, 60, true),
+            (.forward60, 0.76, -0.84, 0.32, 60, true)
         ]
         #expect(HeadGestureMenu.items.count == items.count)
-        for (action, x, y, dwellTicks, repeats) in items {
+        for (action, x, y, width, dwellTicks, repeats) in items {
             let bounds = try #require(HeadGestureMenu.items.first { $0.action == action }?.bounds)
             #expect(abs(bounds.midX - x) < 1e-9)
             #expect(abs(bounds.midY - y) < 1e-9)
-            #expect(abs(bounds.width - (action == .seek ? 1.84 : 0.42)) < 1e-9)
+            #expect(abs(bounds.width - width) < 1e-9)
             #expect(abs(bounds.height - (action == .seek ? 0.28 : 0.26)) < 1e-9)
 
             try openAndCenter()

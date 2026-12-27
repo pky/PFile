@@ -26,10 +26,16 @@ final class Stereo3DPlayerViewModel: Identifiable {
     /// 左右の映像を内側へ寄せる量（片目幅に対する割合）。ゴーグルごとに合う値が違うので保存する。
     private(set) var eyeShift = UserDefaults.standard.object(forKey: Stereo3DPlayerViewModel.eyeShiftKey) as? Double ?? 0.139
 
+    private(set) var zoom = Stereo3DPlayerViewModel.clampedZoom(
+        UserDefaults.standard.object(forKey: Stereo3DPlayerViewModel.zoomKey) as? Double ?? 1
+    )
+
     var displayedPosition: Double { scrubPosition ?? position }
 
     static let eyeShiftRange = 0.0...0.25
     private static let eyeShiftKey = "stereo3D.eyeShift"
+    static let zoomRange = 0.3...1.0
+    private static let zoomKey = "stereo3D.zoom"
 
     let list: Stereo3DList
     private let smbClientManager: SMBClientManager
@@ -56,7 +62,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var hasPlayed = false
     @ObservationIgnored private var pausesOnFirstFrame = false
     @ObservationIgnored private var hideControlsTask: Task<Void, Never>?
-    @ObservationIgnored private var isAdjustingEyeShift = false
+    @ObservationIgnored private var isAdjustingDisplay = false
 
     init(
         list: Stereo3DList,
@@ -96,7 +102,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
         isBuffering = false
         hasFrame = false
         showsControls = false
-        isAdjustingEyeShift = false
+        isAdjustingDisplay = false
         errorMessage = nil
 
         guard StereoDepthEstimator.modelURL != nil else {
@@ -185,7 +191,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private func scheduleControlsHide() {
         hideControlsTask?.cancel()
         hideControlsTask = nil
-        guard showsControls, wantsToPlay, scrubPosition == nil, !isAdjustingEyeShift else { return }
+        guard showsControls, wantsToPlay, scrubPosition == nil, !isAdjustingDisplay else { return }
         hideControlsTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled, let self else { return }
@@ -285,8 +291,25 @@ final class Stereo3DPlayerViewModel: Identifiable {
         scheduleControlsHide()
     }
 
-    func setAdjustingEyeShift(_ editing: Bool) {
-        isAdjustingEyeShift = editing
+    func setAdjustingDisplay(_ editing: Bool) {
+        isAdjustingDisplay = editing
+        scheduleControlsHide()
+    }
+
+    private static func clampedZoom(_ value: Double) -> Double {
+        min(max(value, zoomRange.lowerBound), zoomRange.upperBound)
+    }
+
+    func setZoom(_ value: Double) {
+        zoom = Self.clampedZoom(value)
+        UserDefaults.standard.set(zoom, forKey: Self.zoomKey)
+        renderer?.zoom = Float(zoom)
+        scheduleControlsHide()
+    }
+
+    func skip(seconds: Double) {
+        guard let controller else { return }
+        seek(to: controller.fallbackPositionSeconds + seconds)
         scheduleControlsHide()
     }
 
@@ -298,7 +321,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     private func preparePlayback(_ playback: Playback, startPosition: Double, id: UUID) async throws {
-        let videoOutput = AVPlayerItemVideoOutput(
+        var videoOutput = AVPlayerItemVideoOutput(
             pixelBufferAttributes: StereoFrameRenderer.bufferAttributes()
         )
         videoOutput.suppressesPlayerRendering = true
@@ -331,11 +354,25 @@ final class Stereo3DPlayerViewModel: Identifiable {
             throw Stereo3DConversionError.unsupportedFormat
         }
         try Task.checkCancellation()
-        let (transform, formats) = try await track.load(.preferredTransform, .formatDescriptions)
+        let (transform, formats, naturalSize) = try await track.load(.preferredTransform, .formatDescriptions, .naturalSize)
         try Task.checkCancellation()
+        guard playbackID == id, self.controller === controller else { return }
 
-        renderer.configure(transform: transform, format: formats.first)
+        let size = Stereo3DRealtimeRenderer.sourceSize(format: formats.first, fallback: naturalSize)
+        if max(size.width, size.height) > 1920 {
+            let outputSize = Stereo3DRealtimeRenderer.outputSize(for: size)
+            videoOutput = AVPlayerItemVideoOutput(
+                pixelBufferAttributes: StereoFrameRenderer.bufferAttributes(
+                    width: outputSize.width, height: outputSize.height
+                )
+            )
+            guard controller.replaceVideoOutput(with: videoOutput) else {
+                throw Stereo3DConversionError.unsupportedFormat
+            }
+        }
+        renderer.configure(videoOutput: videoOutput, transform: transform, format: formats.first)
         renderer.eyeShift = Float(eyeShift)
+        renderer.zoom = Float(zoom)
         self.renderer = renderer
     }
 
@@ -454,6 +491,12 @@ final class Stereo3DPlayerViewModel: Identifiable {
             if let fraction = headGestureMenu.presentation?.seekFraction {
                 seek(to: duration * fraction)
             }
+        case .backward60: skip(seconds: -60)
+        case .backward10: skip(seconds: -10)
+        case .forward10: skip(seconds: 10)
+        case .forward60: skip(seconds: 60)
+        case .zoomOut: setZoom(((zoom * 10).rounded() - 1) / 10)
+        case .zoomIn: setZoom(((zoom * 10).rounded() + 1) / 10)
         case .volumeUp: changeVolume(by: 0.1, slider: slider)
         case .volumeDown: changeVolume(by: -0.1, slider: slider)
         case .brightnessUp: changeBrightness(by: 0.1)
@@ -480,6 +523,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private func updateAdjustmentLabel() {
         let label: String?
         switch headGestureMenu.presentation?.highlightedAction {
+        case .zoomOut, .zoomIn:
+            label = "表示サイズ \(Int((zoom * 100).rounded()))%"
         case .volumeUp, .volumeDown:
             let volume = AVAudioSession.sharedInstance().outputVolume
             label = "音量 \(Int((volume * 100).rounded()))%"
@@ -567,10 +612,10 @@ final class Stereo3DPlayerViewModel: Identifiable {
     private func updateMenuActions(allowsVideoSwitching: Bool = true) {
         var disabled: Set<HeadGestureMenu.Action> = []
         if !hasFrame || errorMessage != nil {
-            disabled.insert(.togglePlayback)
+            disabled.formUnion([.togglePlayback, .zoomOut, .zoomIn])
         }
         if !hasFrame || errorMessage != nil || duration <= 0 {
-            disabled.insert(.seek)
+            disabled.formUnion([.seek, .backward60, .backward10, .forward10, .forward60])
         }
         if !hasFrame, errorMessage == nil, selection.video.source != .photoLibrary {
             disabled.formUnion([.previousVideo, .nextVideo])

@@ -22,7 +22,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
     private let startPositionSeconds: Double
     private let ownerID: String
     private let mediaID: String
-    private let videoOutput: AVPlayerItemVideoOutput?
+    private var videoOutput: AVPlayerItemVideoOutput?
     private let maxChunkSize: UInt64
     /// 途切れて止まったあと、この秒数を超えて先のデータが届いてから再開する。
     private let resumeBufferSeconds: Double
@@ -140,6 +140,15 @@ final class AVPlayerVideoController: @unchecked Sendable {
         MediaDiagnostics.playback(
             "event=avplayer_load mediaID=\(mediaID) playerID=\(ownerID) startSeconds=\(startPositionSeconds)"
         )
+    }
+
+    func replaceVideoOutput(with replacement: AVPlayerItemVideoOutput) -> Bool {
+        guard let item = playerItem, isCurrent(item), !isDrawableReady, let videoOutput else { return false }
+        replacement.suppressesPlayerRendering = videoOutput.suppressesPlayerRendering
+        item.remove(videoOutput)
+        item.add(replacement)
+        self.videoOutput = replacement
+        return true
     }
 
     func markDrawableReady() {
@@ -476,15 +485,15 @@ final class AVPlayerVideoController: @unchecked Sendable {
             onBufferingChanged?(true)
         }
         let position = player.currentTime()
-        // 止まらずに再生が続いているとき、満杯でこれ以上読まないとき、末尾まで届いたときは、たまるのを待たない。
-        let waitsForBuffer = player.rate == 0 && !item.isPlaybackBufferFull
+        // 止まらずに再生が続いているときと、満杯でこれ以上読まないときは、たまるのを待たない。
+        // 末尾では映像や音声が全体の長さより先に終わり、待つ秒数に届かないことがあるため、余裕を持って待つのをやめる。
+        let isNearEnd = durationSeconds.isFinite && durationSeconds - position.seconds < resumeBufferSeconds + 3
+        let waitsForBuffer = player.rate == 0 && !item.isPlaybackBufferFull && !isNearEnd
+        let required = waitsForBuffer ? resumeBufferSeconds : 0.05
         let hasData = !item.isPlaybackBufferEmpty && item.loadedTimeRanges.contains { value in
             let range = value.timeRangeValue
-            let end = CMTimeRangeGetEnd(range)
-            let reachesEnd = durationSeconds.isFinite && end.seconds >= durationSeconds - 0.5
-            let required = waitsForBuffer && !reachesEnd ? resumeBufferSeconds : 0.05
             return CMTimeRangeContainsTime(range, time: position)
-                && CMTimeSubtract(end, position).seconds > required
+                && CMTimeSubtract(CMTimeRangeGetEnd(range), position).seconds > required
         }
         if playbackIntent.resumeIfPossible(hasData: hasData,
                                            isReady: isItemReady && isDrawableReady && !isSuspendedForSeek,
