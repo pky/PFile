@@ -46,6 +46,10 @@ final class HeadGestureMenu {
         var highlightedAction: Action?
         var dwellProgress = 0.0
         var isSeekLocked = false
+        /// シークバーを意図して選んでいて、まだ確定していないか。
+        var isSeekPending = false
+
+        var pendingSeekFraction: Double? { isSeekPending ? seekFraction : nil }
 
         var seekFraction: Double? {
             guard highlightedAction == .seek else { return nil }
@@ -589,6 +593,7 @@ final class HeadGestureMenu {
                 if current != previous { presentation = current }
                 return nil
             }
+            current.isSeekPending = action == .seek
             let dwellTime = isInitialMenuCenter ? 5 : item.dwellTime
             if selectionDuration + 1e-9 >= dwellTime, !nodInProgress || isInitialMenuCenter {
                 switch item.completion {
@@ -598,6 +603,7 @@ final class HeadGestureMenu {
                 case .waitForExit:
                     seekAnchor = current.seekFraction
                     waitsForItemExit = true
+                    current.isSeekPending = false
                     selectionDuration = 0
                     selected = action
                 case .close:
