@@ -26,6 +26,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
     private let maxChunkSize: UInt64
     /// 途切れて止まったあと、この秒数を超えて先のデータが届いてから再開する。
     private let resumeBufferSeconds: Double
+    private var stalledAt: TimeInterval?
     private var resourceLoader: SMBResourceLoaderDelegate?
     private var playerItem: AVPlayerItem?
     private var asset: AVAsset?
@@ -51,9 +52,11 @@ final class AVPlayerVideoController: @unchecked Sendable {
     private var didReportFailure = false
 
     var onTimeChanged: ((Double) -> Void)?
+    var onSeekCompleted: ((Bool) -> Void)?
     var onDurationChanged: ((Double) -> Void)?
     var onPresentationSizeChanged: ((CGSize) -> Void)?
     var onBufferingChanged: ((Bool) -> Void)?
+    var onBufferResumed: ((TimeInterval) -> Void)?
     var onPlayingChanged: ((Bool) -> Void)?
     var onFailed: ((Error?) -> Void)?
     var onScrubPreviewCompleted: ((UUID, Double, Double, Bool, Int) -> Void)?
@@ -171,9 +174,11 @@ final class AVPlayerVideoController: @unchecked Sendable {
             self.timeObserver = nil
         }
         onTimeChanged = nil
+        onSeekCompleted = nil
         onDurationChanged = nil
         onPresentationSizeChanged = nil
         onBufferingChanged = nil
+        onBufferResumed = nil
         onPlayingChanged = nil
         onFailed = nil
         onScrubPreviewCompleted = nil
@@ -206,6 +211,12 @@ final class AVPlayerVideoController: @unchecked Sendable {
 
     var intendsToPlay: Bool { playbackIntent.intendsToPlay }
 
+    var isWaitingForData: Bool {
+        playbackIntent.isWaitingForData || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+    }
+
+    var hasReachedEnd: Bool { playbackIntent.hasEnded || (didStartPlayback && !isSeeking && isAtEnd) }
+
     func play() {
         guard playbackIntent.isActive, !didReportFailure else { return }
         playbackIntent.play()
@@ -218,6 +229,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
     }
 
     func pause() {
+        stalledAt = nil
         playbackIntent.pause()
         player.pause()
         onPlayingChanged?(false)
@@ -251,6 +263,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
     func seek(toSeconds seconds: Double) {
         guard playbackIntent.isActive, !didReportFailure,
               let target = VideoSeekState.clamped(seconds, duration: durationSeconds) else { return }
+        stalledAt = nil
         beginSeekDiagnostics(target: target)
         if let request = seekState.request(seconds: target, duration: durationSeconds) {
             performSeek(request)
@@ -308,6 +321,7 @@ final class AVPlayerVideoController: @unchecked Sendable {
                     )
                 }
                 self.executingSeekID = nil
+                self.onSeekCompleted?(finished)
                 if let next = self.seekState.complete(request) {
                     self.performSeek(next)
                     return
@@ -422,6 +436,8 @@ final class AVPlayerVideoController: @unchecked Sendable {
             }
         ]
 
+        if videoOutput != nil { observeAudioInterruptions(item: item) }
+
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self, self.playbackIntent.isActive, self.player.currentItem === self.playerItem else { return }
@@ -434,6 +450,27 @@ final class AVPlayerVideoController: @unchecked Sendable {
             }
             self.reportPresentationSizeIfAvailable()
         }
+    }
+
+    private func observeAudioInterruptions(item: AVPlayerItem) {
+        // システムによる停止は、バッファ回復後も再生を再要求しない。
+        let center = NotificationCenter.default
+        itemNotifications.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self, weak item] notification in
+            guard let self, let item, self.isCurrent(item),
+                  notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                    == AVAudioSession.InterruptionType.began.rawValue else { return }
+            self.pause()
+        })
+        itemNotifications.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self, weak item] notification in
+            guard let self, let item, self.isCurrent(item),
+                  notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                    == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            self.pause()
+        })
     }
 
     private func handleStatusChange(_ status: AVPlayerItem.Status, error: Error?) {
@@ -476,6 +513,22 @@ final class AVPlayerVideoController: @unchecked Sendable {
         durationSeconds.isFinite && durationSeconds > 0 && currentPositionSeconds >= durationSeconds - 0.05
     }
 
+    func recheckBuffer() {
+        guard let item = playerItem, isCurrent(item), !isAtEnd, !isSeeking, isWaitingForData else { return }
+        playbackIntent.stalled()
+        handleBufferChange(item)
+    }
+
+    var bufferedSeconds: Double {
+        guard let item = playerItem else { return 0 }
+        let position = player.currentTime()
+        return item.loadedTimeRanges.reduce(0) { seconds, value in
+            let range = value.timeRangeValue
+            guard CMTimeRangeContainsTime(range, time: position) else { return seconds }
+            return max(seconds, CMTimeSubtract(CMTimeRangeGetEnd(range), position).seconds)
+        }
+    }
+
     private func handleBufferChange(_ item: AVPlayerItem) {
         guard isCurrent(item), !isAtEnd else { return }
         if item.isPlaybackBufferEmpty {
@@ -484,20 +537,27 @@ final class AVPlayerVideoController: @unchecked Sendable {
         if playbackIntent.isWaitingForData {
             onBufferingChanged?(true)
         }
-        let position = player.currentTime()
+        // 3D では停止ごとに待機時間を計り、短いバッファで読み込みが止まっても再開できるようにする。
+        var stalledSeconds: TimeInterval = 0
+        if resumeBufferSeconds > 0.05, playbackIntent.isWaitingForData, !isSeeking,
+           player.rate == 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+            let now = ProcessInfo.processInfo.systemUptime
+            if stalledAt == nil { stalledAt = now }
+            stalledSeconds = now - (stalledAt ?? now)
+        } else {
+            stalledAt = nil
+        }
         // 止まらずに再生が続いているときと、満杯でこれ以上読まないときは、たまるのを待たない。
         // 末尾では映像や音声が全体の長さより先に終わり、待つ秒数に届かないことがあるため、余裕を持って待つのをやめる。
-        let isNearEnd = durationSeconds.isFinite && durationSeconds - position.seconds < resumeBufferSeconds + 3
-        let waitsForBuffer = player.rate == 0 && !item.isPlaybackBufferFull && !isNearEnd
+        let isNearEnd = durationSeconds.isFinite && durationSeconds - player.currentTime().seconds < resumeBufferSeconds + 3
+        let waitsForBuffer = player.rate == 0 && !item.isPlaybackBufferFull && !isNearEnd && stalledSeconds < 5
         let required = waitsForBuffer ? resumeBufferSeconds : 0.05
-        let hasData = !item.isPlaybackBufferEmpty && item.loadedTimeRanges.contains { value in
-            let range = value.timeRangeValue
-            return CMTimeRangeContainsTime(range, time: position)
-                && CMTimeSubtract(CMTimeRangeGetEnd(range), position).seconds > required
-        }
+        let hasData = !item.isPlaybackBufferEmpty && bufferedSeconds > required
         if playbackIntent.resumeIfPossible(hasData: hasData,
                                            isReady: isItemReady && isDrawableReady && !isSuspendedForSeek,
                                            isSeeking: seekState.inFlight != nil) {
+            stalledAt = nil
+            onBufferResumed?(stalledSeconds)
             MediaDiagnostics.playback("event=avplayer_resume_after_stall mediaID=\(mediaID) playerID=\(ownerID)")
             player.play()
         }
