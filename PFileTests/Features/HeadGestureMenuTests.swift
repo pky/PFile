@@ -895,4 +895,37 @@ struct HeadGestureMenuTests {
             }
         }
     }
+
+    @Test
+    func seekPreviewUntilConfirmation() {
+        let input = MenuInput()
+        input.hold(x: 0, y: 0, ticks: 30)
+        input.move(y: -10, ticks: 18)
+        input.move(y: 0, ticks: 18)
+        input.move(y: -15, ticks: 18)
+        input.move(y: -7, ticks: 18)
+        input.hold(x: 4, y: -6, ticks: 1)
+        #expect(input.menu.presentation?.seekFraction != nil)
+        #expect(input.menu.presentation?.pendingSeekFraction == nil)
+        input.hold(x: 4, y: -6, ticks: 180)
+        #expect(input.menu.presentation?.isSeekLocked == true)
+        #expect(input.menu.presentation?.pendingSeekFraction == nil)
+
+        input.hold(x: 5.6, y: -6, ticks: 120)
+        #expect(input.actions.isEmpty)
+        #expect(input.menu.presentation?.pendingSeekFraction != nil)
+        #expect(input.menu.presentation?.pendingSeekFraction == input.menu.presentation?.seekFraction)
+
+        input.hold(x: 5.6, y: -6, ticks: 1)
+        #expect(input.actions == [.seek])
+        #expect(input.menu.presentation?.seekFraction != nil)
+        #expect(input.menu.presentation?.pendingSeekFraction == nil)
+        input.hold(x: 5.6, y: -6, ticks: 30)
+        #expect(input.menu.presentation?.seekFraction != nil)
+        #expect(input.menu.presentation?.pendingSeekFraction == nil)
+
+        input.hold(x: 2, y: -6, ticks: 1)
+        #expect(input.menu.presentation?.pendingSeekFraction != nil)
+        #expect(input.menu.presentation?.pendingSeekFraction == input.menu.presentation?.seekFraction)
+    }
 }

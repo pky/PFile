@@ -31,6 +31,10 @@ final class Stereo3DPlayerViewModel: Identifiable {
     )
 
     var displayedPosition: Double { scrubPosition ?? position }
+    private(set) var seekPreview: StereoSeekPreview?
+    var previewPosition: Double? {
+        scrubPosition ?? headGestureMenu.presentation?.pendingSeekFraction.map { $0 * duration }
+    }
 
     static let eyeShiftRange = 0.0...0.25
     private static let eyeShiftKey = "stereo3D.eyeShift"
@@ -57,6 +61,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
     @ObservationIgnored private var client: SMB2Manager?
     @ObservationIgnored private var dataSource: SMBByteRangeDataSource?
     @ObservationIgnored private var setupTask: Task<Void, Never>?
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var previewClient: SMB2Manager?
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var isInBackground = false
     @ObservationIgnored private var hasPlayed = false
@@ -157,6 +163,14 @@ final class Stereo3DPlayerViewModel: Identifiable {
         playbackID = nil
         setupTask?.cancel()
         setupTask = nil
+        previewTask?.cancel()
+        previewTask = nil
+        seekPreview?.stop()
+        if let previewClient {
+            Self.disconnect(previewClient, after: seekPreview?.dataSource)
+            self.previewClient = nil
+        }
+        seekPreview = nil
         hideControlsTask?.cancel()
         hideControlsTask = nil
         renderer?.stop()
@@ -380,13 +394,52 @@ final class Stereo3DPlayerViewModel: Identifiable {
         item: DirectoryItem, connection: RemoteConnection, startPosition: Double,
         ownerID: String, videoOutput: AVPlayerItemVideoOutput
     ) async throws -> AVPlayerVideoController {
+        let (client, dataSource) = try await connectSMB(item: item, connection: connection, ownerID: ownerID)
+        self.client = client
+        self.dataSource = dataSource
+        return AVPlayerVideoController(
+            dataSource: dataSource, contentType: Self.contentType(for: item), fileName: item.name,
+            startPositionSeconds: startPosition,
+            ownerID: ownerID, mediaID: ownerID, videoOutput: videoOutput,
+            maxChunkSize: 2 * 1024 * 1024, resumeBufferSeconds: 2
+        )
+    }
+
+    private func prepareSeekPreview(id: UUID) {
+        guard let playback else { return }
+        guard let connection = playback.connection else {
+            if let asset = controller?.player.currentItem?.asset {
+                seekPreview = StereoSeekPreview(asset: asset)
+            }
+            return
+        }
+        previewTask = Task {
+            defer { if playbackID == id { previewTask = nil } }
+            let ownerID = UUID().uuidString
+            guard !Task.isCancelled, let (client, source) = try? await connectSMB(
+                item: playback.item, connection: connection, ownerID: ownerID
+            ) else { return }
+            guard !Task.isCancelled, playbackID == id, let preview = StereoSeekPreview(
+                dataSource: source, contentType: Self.contentType(for: playback.item), ownerID: ownerID
+            ) else {
+                Self.disconnect(client, after: source)
+                return
+            }
+            previewClient = client
+            seekPreview = preview
+        }
+    }
+
+    private func connectSMB(
+        item: DirectoryItem, connection: RemoteConnection, ownerID: String
+    ) async throws -> (SMB2Manager, SMBByteRangeDataSource) {
         let credential = try smbClientManager.loadCredential(for: connection)
         let share = credential.shareName == "/" ? "" : credential.shareName
         let client = try smbClientManager.makeDedicatedClient(for: connection)
         // 接続・属性取得中に閉じた場合は、準備処理がクライアントを切断する。
         var connected = false
-        var attached = false
-        defer { if !attached { Self.disconnect(client, connected: connected) } }
+        var ready = false
+        defer { if !ready { Self.disconnect(client, connected: connected) } }
         try await SMB2OperationGate.runAsync {
             try await client.connectShare(name: share)
         }
@@ -402,16 +455,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let dataSource = SMBByteRangeDataSource(
             client: client, path: path, fileSize: fileSize, ownerID: ownerID, recentReadLimit: 16 * 1024 * 1024
         )
-        let controller = AVPlayerVideoController(
-            dataSource: dataSource, contentType: Self.contentType(for: item), fileName: item.name,
-            startPositionSeconds: startPosition,
-            ownerID: ownerID, mediaID: ownerID, videoOutput: videoOutput,
-            maxChunkSize: 2 * 1024 * 1024, resumeBufferSeconds: 2
-        )
-        self.client = client
-        self.dataSource = dataSource
-        attached = true
-        return controller
+        ready = true
+        return (client, dataSource)
     }
 
     private func startHeadMotionIfNeeded() {
@@ -594,6 +639,7 @@ final class Stereo3DPlayerViewModel: Identifiable {
             guard let self, self.playbackID == id else { return }
             self.hasFrame = true
             self.updateMenuActions()
+            self.prepareSeekPreview(id: id)
             if self.pausesOnFirstFrame {
                 self.pausesOnFirstFrame = false
                 self.controller?.pause()
