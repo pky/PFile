@@ -366,7 +366,8 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let controller = AVPlayerVideoController(
             dataSource: dataSource, contentType: Self.contentType(for: item), fileName: item.name,
             startPositionSeconds: startPosition,
-            ownerID: ownerID, mediaID: ownerID, videoOutput: videoOutput
+            ownerID: ownerID, mediaID: ownerID, videoOutput: videoOutput,
+            maxChunkSize: 2 * 1024 * 1024, resumeBufferSeconds: 2
         )
         self.client = client
         self.dataSource = dataSource

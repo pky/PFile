@@ -23,6 +23,9 @@ final class AVPlayerVideoController: @unchecked Sendable {
     private let ownerID: String
     private let mediaID: String
     private let videoOutput: AVPlayerItemVideoOutput?
+    private let maxChunkSize: UInt64
+    /// 途切れて止まったあと、この秒数を超えて先のデータが届いてから再開する。
+    private let resumeBufferSeconds: Double
     private var resourceLoader: SMBResourceLoaderDelegate?
     private var playerItem: AVPlayerItem?
     private var asset: AVAsset?
@@ -62,8 +65,12 @@ final class AVPlayerVideoController: @unchecked Sendable {
         startPositionSeconds: Double,
         ownerID: String,
         mediaID: String,
-        videoOutput: AVPlayerItemVideoOutput? = nil
+        videoOutput: AVPlayerItemVideoOutput? = nil,
+        maxChunkSize: UInt64 = SMBResourceLoaderDelegate.initialChunkSize,
+        resumeBufferSeconds: Double = 0.05
     ) {
+        self.maxChunkSize = maxChunkSize
+        self.resumeBufferSeconds = resumeBufferSeconds
         source = .stream(dataSource, contentType: contentType, fileName: fileName)
         self.startPositionSeconds = startPositionSeconds
         self.ownerID = ownerID
@@ -75,6 +82,8 @@ final class AVPlayerVideoController: @unchecked Sendable {
 
     init(asset: AVAsset, startPositionSeconds: Double, ownerID: String, videoOutput: AVPlayerItemVideoOutput) {
         source = .asset(asset)
+        maxChunkSize = SMBResourceLoaderDelegate.initialChunkSize
+        resumeBufferSeconds = 0.05
         self.startPositionSeconds = startPositionSeconds
         self.ownerID = ownerID
         mediaID = ownerID
@@ -99,7 +108,8 @@ final class AVPlayerVideoController: @unchecked Sendable {
                 return
             }
             let loader = SMBResourceLoaderDelegate(
-                dataSource: dataSource, contentType: contentType, ownerID: ownerID, mediaID: mediaID
+                dataSource: dataSource, contentType: contentType, ownerID: ownerID, mediaID: mediaID,
+                maxChunkSize: maxChunkSize
             ) { [weak self] error in
                 DispatchQueue.main.async {
                     self?.reportFailureOnce(error)
@@ -379,6 +389,9 @@ final class AVPlayerVideoController: @unchecked Sendable {
             item.observe(\.isPlaybackBufferEmpty, options: [.new]) { [weak self] item, _ in
                 Task { @MainActor in self?.handleBufferChange(item) }
             },
+            item.observe(\.isPlaybackBufferFull, options: [.new]) { [weak self] item, _ in
+                Task { @MainActor in self?.handleBufferChange(item) }
+            },
             item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] item, _ in
                 Task { @MainActor in self?.handleBufferChange(item) }
             }
@@ -463,10 +476,15 @@ final class AVPlayerVideoController: @unchecked Sendable {
             onBufferingChanged?(true)
         }
         let position = player.currentTime()
+        // 止まらずに再生が続いているとき、満杯でこれ以上読まないとき、末尾まで届いたときは、たまるのを待たない。
+        let waitsForBuffer = player.rate == 0 && !item.isPlaybackBufferFull
         let hasData = !item.isPlaybackBufferEmpty && item.loadedTimeRanges.contains { value in
             let range = value.timeRangeValue
+            let end = CMTimeRangeGetEnd(range)
+            let reachesEnd = durationSeconds.isFinite && end.seconds >= durationSeconds - 0.5
+            let required = waitsForBuffer && !reachesEnd ? resumeBufferSeconds : 0.05
             return CMTimeRangeContainsTime(range, time: position)
-                && CMTimeSubtract(CMTimeRangeGetEnd(range), position).seconds > 0.05
+                && CMTimeSubtract(end, position).seconds > required
         }
         if playbackIntent.resumeIfPossible(hasData: hasData,
                                            isReady: isItemReady && isDrawableReady && !isSuspendedForSeek,
