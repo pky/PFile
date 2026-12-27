@@ -29,12 +29,6 @@ private actor SMBByteRangeReadGate {
 /// AMSMB2 で SMB 上のファイルを byte range 読みする ByteRangeDataSource 実装。
 /// AVPlayer の AVAssetResourceLoader 経由で MP4 / MOV を再生するときの読み出し元になる。
 final class SMBByteRangeDataSource: ByteRangeDataSource, @unchecked Sendable {
-    struct ReadStatus {
-        var startedAt: TimeInterval?
-        var lastReceivedAt: TimeInterval?
-        var totalBytes: Int64 = 0
-        fileprivate var currentBytes: Int64 = 0
-    }
 
     private let client: SMB2Manager
     private let path: String
@@ -42,14 +36,11 @@ final class SMBByteRangeDataSource: ByteRangeDataSource, @unchecked Sendable {
     private let lock = NSLock()
     private let readGate = SMBByteRangeReadGate()
     private var cachedLength: UInt64?
-    private let tracksProgress: Bool
-    private var status = ReadStatus()
 
-    init(client: SMB2Manager, path: String, fileSize: UInt64, ownerID: String, tracksProgress: Bool = false) {
+    init(client: SMB2Manager, path: String, fileSize: UInt64, ownerID: String) {
         self.client = client
         self.path = path
         self.ownerID = ownerID
-        self.tracksProgress = tracksProgress
         self.cachedLength = fileSize > 0 ? fileSize : nil
     }
 
@@ -71,47 +62,19 @@ final class SMBByteRangeDataSource: ByteRangeDataSource, @unchecked Sendable {
 
     func readRange(_ range: ClosedRange<UInt64>) async throws -> Data {
         await readGate.acquire()
-        if tracksProgress {
-            lock.withLock {
-                status.startedAt = ProcessInfo.processInfo.systemUptime
-                status.currentBytes = 0
-            }
-        }
         do {
             try Task.checkCancellation()
             let data = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-                client.contents(atPath: path, range: range, progress: progressHandler) { cont.resume(with: $0) }
+                client.contents(atPath: path, range: range, progress: nil) { cont.resume(with: $0) }
             }
             // AMSMB2 のread自体は中断できないため、完了後にキャンセルを再確認して古い応答を捨てる。
             try Task.checkCancellation()
-            await finishRead()
+            await readGate.release()
             return data
         } catch {
-            await finishRead()
+            await readGate.release()
             throw error
         }
-    }
-
-    var readStatus: ReadStatus { lock.withLock { status } }
-
-    private var progressHandler: SMB2Manager.ReadProgressHandler {
-        guard tracksProgress else { return nil }
-        return { [self] bytes, _ in
-            // AMSMB2 は要求ごとの累計を通知するため、増分だけを加算する。
-            lock.withLock {
-                if bytes > status.currentBytes {
-                    status.totalBytes += bytes - status.currentBytes
-                    status.currentBytes = bytes
-                    status.lastReceivedAt = ProcessInfo.processInfo.systemUptime
-                }
-            }
-            return true
-        }
-    }
-
-    private func finishRead() async {
-        if tracksProgress { lock.withLock { status.startedAt = nil } }
-        await readGate.release()
     }
 
     /// 新しい読み取りを止めたあとに呼び、実行中の読み取りが終わるまで待つ。
