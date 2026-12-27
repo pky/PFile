@@ -65,6 +65,7 @@ kernel void stereo3DPresent(
     texture2d<half, access::sample> stereo [[texture(0)]],
     texture2d<half, access::write> drawable [[texture(1)]],
     constant float &eyeShift [[buffer(0)]],
+    constant float &zoom [[buffer(1)]],
     uint2 position [[thread_position_in_grid]]
 ) {
     float2 size = float2(drawable.get_width(), drawable.get_height());
@@ -75,13 +76,17 @@ kernel void stereo3DPresent(
     // 画面の左半分に左目、右半分に右目を、それぞれの領域を埋めるように拡大して中央を切り抜く。
     float2 regionSize = float2(size.x * 0.5f, size.y);
     float2 eyeSize = float2(stereoSize.x * 0.5f, stereoSize.y);
-    float scale = max(regionSize.x / eyeSize.x, regionSize.y / eyeSize.y);
+    float scale = max(regionSize.x / eyeSize.x, regionSize.y / eyeSize.y) * zoom;
     float eye = float(position.x) < regionSize.x ? 0.0f : 1.0f;
     float2 local = float2(float(position.x) - eye * regionSize.x, float(position.y)) + 0.5f;
     // 半分の領域の中心はゴーグルのレンズの中心より外側にあるため、左目は右へ、右目は左へ
     // 片目幅の eyeShift の割合ずつ寄せて、遠くの物を両目で重ねられる位置に置く。
     local.x -= (1.0f - 2.0f * eye) * eyeShift * regionSize.x;
     float2 eyeUV = (local - regionSize * 0.5f) / (eyeSize * scale) + 0.5f;
+    if (any(eyeUV < 0.0f) || any(eyeUV > 1.0f)) {
+        drawable.write(half4(0.0h, 0.0h, 0.0h, 1.0h), position);
+        return;
+    }
     // 左右の映像が中央の境界で混ざらないようにする。
     float halfTexel = 0.5f / eyeSize.x;
     eyeUV.x = clamp(eyeUV.x, halfTexel, 1.0f - halfTexel);

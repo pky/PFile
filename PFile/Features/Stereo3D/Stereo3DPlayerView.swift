@@ -105,27 +105,33 @@ struct Stereo3DPlayerView: View {
             }
             Spacer()
             if viewModel.hasFrame {
-                HStack(spacing: 12) {
-                    Text("左右の寄せ")
-                    Slider(
-                        value: Binding(get: { viewModel.eyeShift }, set: viewModel.setEyeShift),
-                        in: Stereo3DPlayerViewModel.eyeShiftRange,
-                        onEditingChanged: viewModel.setAdjustingEyeShift
+                HStack(spacing: 16) {
+                    displaySlider(
+                        "左右の寄せ", value: Binding(get: { viewModel.eyeShift }, set: viewModel.setEyeShift),
+                        range: Stereo3DPlayerViewModel.eyeShiftRange
                     )
                     .accessibilityLabel("左右の映像を内側へ寄せる量")
-                    Text("\(Int((viewModel.eyeShift * 100).rounded()))%")
+                    displaySlider(
+                        "表示サイズ", value: Binding(get: { viewModel.zoom }, set: viewModel.setZoom),
+                        range: Stereo3DPlayerViewModel.zoomRange
+                    )
+                    .accessibilityLabel("表示サイズ")
                 }
                 .monospacedDigit()
                 .padding(12)
                 .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
                 let upperBound = viewModel.duration > 0 ? viewModel.duration : 1
                 HStack(spacing: 12) {
-                    Button {
-                        viewModel.togglePlayback()
-                    } label: {
+                    skipButton(seconds: -60)
+                    skipButton(seconds: -10)
+                    Button(action: viewModel.togglePlayback) {
                         Image(systemName: viewModel.wantsToPlay ? "pause.fill" : "play.fill")
+                            .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel(viewModel.wantsToPlay ? "一時停止" : "再生")
+                    skipButton(seconds: 10)
+                    skipButton(seconds: 60)
                     Text(HeadGestureMenuView.timeLabel(viewModel.displayedPosition))
                     Slider(
                         value: Binding(get: { min(viewModel.displayedPosition, upperBound) },
@@ -143,6 +149,34 @@ struct Stereo3DPlayerView: View {
             }
         }
         .padding(20)
+    }
+
+    private func displaySlider(
+        _ title: String, value: Binding<Double>, range: ClosedRange<Double>
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+            Slider(
+                value: value,
+                in: range,
+                onEditingChanged: viewModel.setAdjustingDisplay
+            )
+            Text("\(Int((value.wrappedValue * 100).rounded()))%")
+        }
+    }
+
+    private func skipButton(seconds: Int) -> some View {
+        let direction = seconds < 0 ? "gobackward" : "goforward"
+        let title = seconds < 0 ? "戻る" : "進む"
+        return Button {
+            viewModel.skip(seconds: Double(seconds))
+        } label: {
+            Image(systemName: "\(direction).\(abs(seconds))")
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
+        }
+        .disabled(viewModel.duration <= 0)
+        .accessibilityLabel("\(abs(seconds))秒\(title)")
     }
 }
 

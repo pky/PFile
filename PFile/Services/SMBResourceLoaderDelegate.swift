@@ -26,15 +26,19 @@ final class SMBResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, 
     private var longestRequestMilliseconds = 0
 
     /// AVPlayer へ一度に渡す読み出し単位。小さめにして初期バイトと seek 後の応答を速くする。
-    private let chunkSize: UInt64 = 256 * 1024
+    static let initialChunkSize: UInt64 = 256 * 1024
+    /// 同じ要求の続きを読むときに、読み出し単位を倍々に増やす上限。
+    private let maxChunkSize: UInt64
 
     init(
         dataSource: ByteRangeDataSource,
         contentType: String,
         ownerID: String,
         mediaID: String,
+        maxChunkSize: UInt64 = SMBResourceLoaderDelegate.initialChunkSize,
         failureHandler: @escaping @Sendable (Error) -> Void
     ) {
+        self.maxChunkSize = maxChunkSize
         self.dataSource = dataSource
         self.contentType = contentType
         self.ownerID = ownerID
@@ -152,6 +156,7 @@ final class SMBResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, 
 
         var offset = range.lowerBound
         var byteCount: UInt64 = 0
+        var chunkSize = Self.initialChunkSize
         while offset <= range.upperBound {
             try Task.checkCancellation()
             let upper = min(range.upperBound, offset + chunkSize - 1)
@@ -168,6 +173,7 @@ final class SMBResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, 
             dataRequest.respond(with: data)
             byteCount += UInt64(data.count)
             offset += UInt64(data.count)
+            chunkSize = min(chunkSize * 2, maxChunkSize)
         }
         return byteCount
     }

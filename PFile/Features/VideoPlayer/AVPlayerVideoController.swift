@@ -22,7 +22,10 @@ final class AVPlayerVideoController: @unchecked Sendable {
     private let startPositionSeconds: Double
     private let ownerID: String
     private let mediaID: String
-    private let videoOutput: AVPlayerItemVideoOutput?
+    private var videoOutput: AVPlayerItemVideoOutput?
+    private let maxChunkSize: UInt64
+    /// 途切れて止まったあと、この秒数を超えて先のデータが届いてから再開する。
+    private let resumeBufferSeconds: Double
     private var resourceLoader: SMBResourceLoaderDelegate?
     private var playerItem: AVPlayerItem?
     private var asset: AVAsset?
@@ -38,6 +41,8 @@ final class AVPlayerVideoController: @unchecked Sendable {
     private var seekInterval: MediaDiagnostics.Interval?
     private var seekBeganAt: TimeInterval = 0
     private var seekTimeoutTask: Task<Void, Never>?
+    private var idleLoadingTask: Task<Void, Never>?
+    private var lastLoadedEnd = 0.0
 
     private var isSuspendedForSeek: Bool { playbackIntent.isSuspendedForSeek }
     private var isItemReady = false
@@ -62,8 +67,12 @@ final class AVPlayerVideoController: @unchecked Sendable {
         startPositionSeconds: Double,
         ownerID: String,
         mediaID: String,
-        videoOutput: AVPlayerItemVideoOutput? = nil
+        videoOutput: AVPlayerItemVideoOutput? = nil,
+        maxChunkSize: UInt64 = SMBResourceLoaderDelegate.initialChunkSize,
+        resumeBufferSeconds: Double = 0.05
     ) {
+        self.maxChunkSize = maxChunkSize
+        self.resumeBufferSeconds = resumeBufferSeconds
         source = .stream(dataSource, contentType: contentType, fileName: fileName)
         self.startPositionSeconds = startPositionSeconds
         self.ownerID = ownerID
@@ -75,6 +84,8 @@ final class AVPlayerVideoController: @unchecked Sendable {
 
     init(asset: AVAsset, startPositionSeconds: Double, ownerID: String, videoOutput: AVPlayerItemVideoOutput) {
         source = .asset(asset)
+        maxChunkSize = SMBResourceLoaderDelegate.initialChunkSize
+        resumeBufferSeconds = 0.05
         self.startPositionSeconds = startPositionSeconds
         self.ownerID = ownerID
         mediaID = ownerID
@@ -99,7 +110,8 @@ final class AVPlayerVideoController: @unchecked Sendable {
                 return
             }
             let loader = SMBResourceLoaderDelegate(
-                dataSource: dataSource, contentType: contentType, ownerID: ownerID, mediaID: mediaID
+                dataSource: dataSource, contentType: contentType, ownerID: ownerID, mediaID: mediaID,
+                maxChunkSize: maxChunkSize
             ) { [weak self] error in
                 DispatchQueue.main.async {
                     self?.reportFailureOnce(error)
@@ -132,6 +144,15 @@ final class AVPlayerVideoController: @unchecked Sendable {
         )
     }
 
+    func replaceVideoOutput(with replacement: AVPlayerItemVideoOutput) -> Bool {
+        guard let item = playerItem, isCurrent(item), !isDrawableReady, let videoOutput else { return false }
+        replacement.suppressesPlayerRendering = videoOutput.suppressesPlayerRendering
+        item.remove(videoOutput)
+        item.add(replacement)
+        self.videoOutput = replacement
+        return true
+    }
+
     func markDrawableReady() {
         guard playbackIntent.isActive else { return }
         isDrawableReady = true
@@ -142,6 +163,8 @@ final class AVPlayerVideoController: @unchecked Sendable {
         playbackIntent.tearDown()
         seekState.reset()
         executingSeekID = nil
+        idleLoadingTask?.cancel()
+        idleLoadingTask = nil
         finishSeekDiagnostics(result: "cancelled")
         bufferObservations.forEach { $0.invalidate() }
         bufferObservations.removeAll()
@@ -379,6 +402,9 @@ final class AVPlayerVideoController: @unchecked Sendable {
             item.observe(\.isPlaybackBufferEmpty, options: [.new]) { [weak self] item, _ in
                 Task { @MainActor in self?.handleBufferChange(item) }
             },
+            item.observe(\.isPlaybackBufferFull, options: [.new]) { [weak self] item, _ in
+                Task { @MainActor in self?.handleBufferChange(item) }
+            },
             item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] item, _ in
                 Task { @MainActor in self?.handleBufferChange(item) }
             }
@@ -463,16 +489,52 @@ final class AVPlayerVideoController: @unchecked Sendable {
             onBufferingChanged?(true)
         }
         let position = player.currentTime()
+        // 止まらずに再生が続いているときと、満杯でこれ以上読まないときは、たまるのを待たない。
+        // 末尾では映像や音声が全体の長さより先に終わり、待つ秒数に届かないことがあるため、余裕を持って待つのをやめる。
+        let isNearEnd = durationSeconds.isFinite && durationSeconds - position.seconds < resumeBufferSeconds + 3
+        let waitsForBuffer = player.rate == 0 && !item.isPlaybackBufferFull && !isNearEnd
+        let required = waitsForBuffer ? resumeBufferSeconds : 0.05
         let hasData = !item.isPlaybackBufferEmpty && item.loadedTimeRanges.contains { value in
             let range = value.timeRangeValue
             return CMTimeRangeContainsTime(range, time: position)
-                && CMTimeSubtract(CMTimeRangeGetEnd(range), position).seconds > 0.05
+                && CMTimeSubtract(CMTimeRangeGetEnd(range), position).seconds > required
         }
         if playbackIntent.resumeIfPossible(hasData: hasData,
                                            isReady: isItemReady && isDrawableReady && !isSuspendedForSeek,
                                            isSeeking: seekState.inFlight != nil) {
             MediaDiagnostics.playback("event=avplayer_resume_after_stall mediaID=\(mediaID) playerID=\(ownerID)")
             player.play()
+        }
+        updateIdleLoadingTimer(item, position: position)
+    }
+
+    /// AVPlayer は止まっている間、必要な秒数がたまる前に読み込みをやめることがある。
+    /// 読み込みが1秒進まなければ、たまるのを待たずに再生を要求し、読み込みを再開させる。
+    private func updateIdleLoadingTimer(_ item: AVPlayerItem, position: CMTime) {
+        guard resumeBufferSeconds > 0.05, playbackIntent.isWaitingForData, player.rate == 0 else {
+            idleLoadingTask?.cancel()
+            idleLoadingTask = nil
+            return
+        }
+        let loadedEnd = item.loadedTimeRanges.map(\.timeRangeValue)
+            .first { CMTimeRangeContainsTime($0, time: position) }
+            .map { CMTimeRangeGetEnd($0).seconds } ?? 0
+        guard idleLoadingTask == nil || loadedEnd != lastLoadedEnd else { return }
+        lastLoadedEnd = loadedEnd
+        idleLoadingTask?.cancel()
+        idleLoadingTask = Task { @MainActor [weak self, weak item] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, let item, self.isCurrent(item) else { return }
+            self.idleLoadingTask = nil
+            guard self.player.rate == 0,
+                  self.playbackIntent.resumeIfPossible(
+                    hasData: true,
+                    isReady: self.isItemReady && self.isDrawableReady && !self.isSuspendedForSeek,
+                    isSeeking: self.seekState.inFlight != nil
+                  ) else { return }
+            let loadedMs = max(0, Int((loadedEnd - self.currentPositionSeconds) * 1000))
+            MediaDiagnostics.playback("event=avplayer_resume_idle_loading mediaID=\(self.mediaID) playerID=\(self.ownerID) loadedMs=\(loadedMs) bufferEmpty=\(item.isPlaybackBufferEmpty)")
+            self.player.play()
         }
     }
 
