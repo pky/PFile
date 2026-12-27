@@ -399,7 +399,9 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let fileSize = try await Self.resolveFileSize(item: item, client: client, path: path)
         try Task.checkCancellation()
 
-        let dataSource = SMBByteRangeDataSource(client: client, path: path, fileSize: fileSize, ownerID: ownerID)
+        let dataSource = SMBByteRangeDataSource(
+            client: client, path: path, fileSize: fileSize, ownerID: ownerID, recentReadLimit: 16 * 1024 * 1024
+        )
         let controller = AVPlayerVideoController(
             dataSource: dataSource, contentType: Self.contentType(for: item), fileName: item.name,
             startPositionSeconds: startPosition,

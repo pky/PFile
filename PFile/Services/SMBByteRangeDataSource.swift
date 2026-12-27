@@ -37,7 +37,13 @@ final class SMBByteRangeDataSource: ByteRangeDataSource, @unchecked Sendable {
     private let readGate = SMBByteRangeReadGate()
     private var cachedLength: UInt64?
 
-    init(client: SMB2Manager, path: String, fileSize: UInt64, ownerID: String) {
+    /// 直近に読んだデータ。readGate を取得している間だけ触る。
+    private var recentReads: [(offset: UInt64, data: Data)] = []
+    private let recentReadLimit: Int
+
+    /// - Parameter recentReadLimit: 読み直しに備えて残す直近のデータの上限（バイト）。0 なら残さない。
+    init(client: SMB2Manager, path: String, fileSize: UInt64, ownerID: String, recentReadLimit: Int = 0) {
+        self.recentReadLimit = recentReadLimit
         self.client = client
         self.path = path
         self.ownerID = ownerID
@@ -64,9 +70,15 @@ final class SMBByteRangeDataSource: ByteRangeDataSource, @unchecked Sendable {
         await readGate.acquire()
         do {
             try Task.checkCancellation()
+            if let data = recentData(in: range) {
+                await readGate.release()
+                return data
+            }
             let data = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
                 client.contents(atPath: path, range: range, progress: nil) { cont.resume(with: $0) }
             }
+            // AVPlayer は要求を取り消した直後に同じ位置を要求し直すため、取り消された分も残す。
+            remember(data, at: range.lowerBound)
             // AMSMB2 のread自体は中断できないため、完了後にキャンセルを再確認して古い応答を捨てる。
             try Task.checkCancellation()
             await readGate.release()
@@ -74,6 +86,26 @@ final class SMBByteRangeDataSource: ByteRangeDataSource, @unchecked Sendable {
         } catch {
             await readGate.release()
             throw error
+        }
+    }
+
+    /// 範囲の先頭を含むデータがあれば返す。範囲の途中までしかないときは短く返し、続きは呼び出し側が読む。
+    private func recentData(in range: ClosedRange<UInt64>) -> Data? {
+        for read in recentReads.reversed() where read.offset <= range.lowerBound {
+            let start = range.lowerBound - read.offset
+            guard start < UInt64(read.data.count) else { continue }
+            let count = min(UInt64(read.data.count) - start, range.upperBound - range.lowerBound + 1)
+            return Data(read.data.dropFirst(Int(start)).prefix(Int(count)))
+        }
+        return nil
+    }
+
+    private func remember(_ data: Data, at offset: UInt64) {
+        guard recentReadLimit > 0, !data.isEmpty else { return }
+        recentReads.append((offset, data))
+        var total = recentReads.reduce(0) { $0 + $1.data.count }
+        while total > recentReadLimit {
+            total -= recentReads.removeFirst().data.count
         }
     }
 
