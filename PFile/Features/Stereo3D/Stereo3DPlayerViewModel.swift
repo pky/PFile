@@ -158,6 +158,11 @@ final class Stereo3DPlayerViewModel: Identifiable {
             } catch {
                 guard !Task.isCancelled, playbackID == id else { return }
                 if stage == .connect, restartCount > 0 {
+                    // 応答がなく長く待った接続を繰り返すと、ほかの SMB 接続も待たせ続ける。
+                    guard ProcessInfo.processInfo.systemUptime - stageStartedAt < 20 else {
+                        fail("NAS から読み込めません")
+                        return
+                    }
                     // 回線が一瞬切れただけで回数を使い切らないよう、間を空ける。
                     try? await Task.sleep(for: .seconds(3))
                     guard !Task.isCancelled, playbackID == id else { return }
@@ -541,23 +546,25 @@ final class Stereo3DPlayerViewModel: Identifiable {
         let credential = try smbClientManager.loadCredential(for: connection)
         let share = credential.shareName == "/" ? "" : credential.shareName
         let client = try smbClientManager.makeDedicatedClient(for: connection)
-        // 接続中に閉じた場合は、準備処理がクライアントを切断する。
-        var connected = false
-        var attached = false
-        defer { if !attached { Self.disconnect(client, connected: connected) } }
         let setup = setupTask
-        // 作り直しの接続は、応答しない NAS がほかの SMB 接続を長く待たせないよう早めに諦める。
-        if restartCount > 0 { client.timeout = 20 }
-        try await SMB2OperationGate.runAsync {
-            // ゲート待ちの間に閉じた再生や切り替え前の再生は接続しない。
-            guard setup?.isCancelled == false else { throw CancellationError() }
-            try await client.connectShare(name: share)
+        do {
+            try await SMB2OperationGate.runAsync {
+                // ゲート待ちの間に閉じた再生や切り替え前の再生は接続しない。
+                guard setup?.isCancelled == false else { throw CancellationError() }
+                try await client.connectShare(name: share)
+            }
+        } catch {
+            // 接続のタイムアウト後に切断や解放をすると、遅れて届いた応答が解放済みの待機データに書き込まれる。
+            // 解放時にも切断が走るため、失敗した接続は解放せずに残す。
+            if !(error is CancellationError) { _ = Unmanaged.passRetained(client) }
+            throw error
         }
         // AMSMB2 はタイムアウト後も libsmb2 のコールバックが解放済みの待機データを参照するため、接続後はタイムアウトさせない。
         client.timeout = 0
-        connected = true
-        try Task.checkCancellation()
-        attached = true
+        guard !Task.isCancelled else {
+            Self.disconnect(client)
+            throw CancellationError()
+        }
         self.client = client
         stage = .stat
         lastProgressAt = ProcessInfo.processInfo.systemUptime
@@ -863,15 +870,14 @@ final class Stereo3DPlayerViewModel: Identifiable {
     }
 
     private static func disconnect(
-        _ client: SMB2Manager, connected: Bool = true, after dataSource: SMBByteRangeDataSource? = nil,
+        _ client: SMB2Manager, after dataSource: SMBByteRangeDataSource? = nil,
         pendingStat: Task<Void, Never>? = nil
     ) {
         Task {
             // 無応答の NAS をゲートの中で待つと、ほかの SMB の接続と切断まで止まるため、応答を確かめてから切断する。
             await pendingStat?.value
             await dataSource?.waitForActiveRead()
-            // 接続に失敗した相手の応答を長く待つと、切断と解放がゲートや画面を止める。
-            if connected { try? await client.echo() } else { client.timeout = 1 }
+            try? await client.echo()
             try? await SMB2OperationGate.runAsync {
                 try await client.disconnectShare(gracefully: true)
             }
